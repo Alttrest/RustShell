@@ -11,6 +11,14 @@ RustShell provides an alternative taskbar, Dock, app search, and window switcher
 
 ## Live preview
 
+### Windows test (Start menu & taskbar)
+
+<p align="center"><img src="docs/WinTest.png" alt="RustShell Start menu and taskbar running on Windows" width="900"></p>
+
+Live Windows test capture showing the light Start menu with app search, pinned apps, the Now playing media widget, and the Windows-style taskbar with weather, search, system tray, and clock.
+
+### Spotlight demo
+
 <p align="center"><img src="docs/live-desktop.png" alt="Spotlight running on the custom demo backdrop" width="900"></p>
 
 The screenshot shows the running Spotlight panel on a custom demonstration backdrop. The backdrop is only used in the demo session.
@@ -22,7 +30,7 @@ The screenshot shows the running Spotlight panel on a custom demonstration backd
 | Dock | Windows and Mac-style taskbars, app icons, and window previews |
 | Spotlight | Centered translucent panel for app and file search |
 | Alt+Tab | Window cards, previews, and close controls |
-| Start | Pinned apps and search |
+| Start | Pinned apps, search, and Now playing media controls |
 | Sound | Output volume, mute, and per-app volume |
 | Task Manager | Processes, resource usage, and performance graphs |
 | Screen capture | Screenshot selection and recording tools |
@@ -49,7 +57,7 @@ RustShell starts alongside the Windows shell. The installer leaves the Windows s
 
 <p><img src="docs/architecture.svg" alt="RustShell component architecture" width="800"></p>
 
-Source code is in `src/`, installer sources in `installer/`, and artwork and measurements in `docs/`.
+Source code is in `src/`, installer sources in `installer/`, and artwork, screenshots, and measurements in `docs/`.
 
 ## Performance
 
