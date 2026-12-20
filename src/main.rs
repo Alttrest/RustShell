@@ -3,6 +3,7 @@ use std::{mem::{zeroed, size_of}, path::{Path, PathBuf}, ptr::{null, null_mut}, 
 use windows_sys::Win32::{Foundation::*, Graphics::{Gdi::*, Dwm::*}, System::{LibraryLoader::*, Threading::*, Com::{CoInitializeEx, CoUninitialize, CoTaskMemFree, COINIT_APARTMENTTHREADED}, DataExchange::*, Memory::*}, UI::{Shell::*, WindowsAndMessaging::*, Input::KeyboardAndMouse::*, HiDpi::*}};
 mod audio;
 mod ui;
+mod network;
 mod processes;
 mod manager_view;
 mod snipping;
@@ -325,6 +326,7 @@ impl App{
             }}
         }
         c.glyph(r(w-147,7,28,36),"\u{e70d}",15,INK);
+        c.glyph(r(w-178,7,28,36),network::glyph(),17,if network::online(){bar_ink}else{SUB});
         c.glyph(r(w-120,7,30,36),self.sound.glyph(),18,bar_ink);
         let now=chrono::Local::now();
         c.text(r(w-86,4,79,21),&now.format("%H:%M").to_string(),12,400,bar_ink);
@@ -666,6 +668,7 @@ unsafe extern "system" fn wnd(h:HWND,m:u32,w:WPARAM,l:LPARAM)->LRESULT{
         WM_ERASEBKGND=>1,
         WM_TIMER=>{
             if kind==0&&w==1{switcher::update_game_guard();
+                if network::refresh(){InvalidateRect(h,null(),0);}
                 if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){if a.weather.tick(){InvalidateRect(h,null(),0);}}}
             }
             if kind==0&&w==1{if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){
@@ -964,6 +967,7 @@ unsafe extern "system" fn wnd(h:HWND,m:u32,w:WPARAM,l:LPARAM)->LRESULT{
                                 else if offset>=27&&a.sessions.iter().any(|v|slot.hwnd.is_some_and(|h|tasks::pid(h as HWND)==v.pid)){show_volume(&mut a)}
                                 else if let Some(hwnd)=slot.hwnd{tasks::switch(hwnd,true)}else{launch_item(slot.item.clone())}}
                         }else if x>=sw-120&&x<sw-90{show_volume(&mut a)}
+                        else if x>=sw-180&&x<sw-120{show_network(h)}
                     }
                     1=>{ReleaseCapture();let (sw,sh)=screen();let b=desktop_pos(&a.desktop,&a.prefs,sw,sh);
                         if let Some((x0,y0,_,_))=a.drag.take(){
@@ -1164,6 +1168,19 @@ unsafe fn show_calendar(a:&mut App){
     a.calendar.hwnd=hwnd as isize;SetForegroundWindow(hwnd);
 }
 unsafe fn show_volume(a:&mut App){if a.popup!=0{close_panel(a.popup as HWND);a.popup=0;return}let (w,h)=screen();let height=196+(a.sessions.len().min(7) as i32)*64;let handle=create(3,w-460,h-a.bar_height()-height-10,430,height,true);a.popup=handle as isize;SetForegroundWindow(handle);}
+unsafe fn show_network(hwnd:HWND){
+    let mut pt:POINT=zeroed();GetCursorPos(&mut pt);
+    let menu=CreatePopupMenu();
+    AppendMenuW(menu,MF_STRING|MF_GRAYED,0,ui::wide(if network::online(){"İnternet bağlı"}else{"İnternet bağlantısı yok"}).as_ptr());
+    AppendMenuW(menu,MF_SEPARATOR,0,null());
+    AppendMenuW(menu,MF_STRING,1,ui::wide("Ağ ayarları").as_ptr());
+    AppendMenuW(menu,MF_STRING,2,ui::wide("Wi-Fi ayarları").as_ptr());
+    SetForegroundWindow(hwnd);
+    let cmd=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,pt.x,pt.y,0,hwnd,null());
+    DestroyMenu(menu);
+    if cmd==1{platform::shell_open("ms-settings:network-status","","");}
+    if cmd==2{platform::shell_open("ms-settings:network-wifi","","");}
+}
 unsafe fn switcher_probe(){
     let _co=Com::init();
     let class=wide("RustShellV1");
@@ -1191,19 +1208,32 @@ unsafe fn switcher_probe(){
     let report=format!("idle_working_set_mib={:.1}\nopen_working_set_mib={:.1}\nshow_call_ms={:.2}\npaint_and_dwm_flush_ms={:.2}\nvisible={}\nwindow_cards={}\n",idle as f64/1048576.0,open as f64/1048576.0,show_ms,composition_ms,visible,cards);
     if let Some(path)=std::env::args_os().nth(2){let _=std::fs::write(path,report);}
 }
-unsafe fn spotlight_demo(){
+unsafe fn spotlight_demo(windows:bool){
     let _co=Com::init();
     let class=wide("RustShellV1");
     let wc=WNDCLASSW{style:CS_HREDRAW|CS_VREDRAW,lpfnWndProc:Some(wnd),hInstance:GetModuleHandleW(null()),hCursor:LoadCursorW(null_mut(),IDC_ARROW),lpszClassName:class.as_ptr(),..zeroed()};
     if RegisterClassW(&wc)==0{return}
     APP.set(Mutex::new(App::new())).ok();
     let (w,h)=screen();let backdrop=create(15,0,0,w,h,true);
-    if let Some(app)=APP.get(){let mut a=app.lock().unwrap();show_search(&mut a);}
+    if let Some(app)=APP.get(){
+        let mut a=app.lock().unwrap();
+        network::refresh();
+        if windows{
+            a.settings.options.mac_bar=false;
+            a.tasks.clear();
+            a.pins=quick_items();
+            a.bar=create(0,0,h-BAR,w,BAR,true) as isize;
+            show_menu(&mut a);
+            InvalidateRect(a.bar as HWND,null(),0);
+        }else{show_search(&mut a);}
+    }
     let until=Instant::now()+Duration::from_secs(15);
     let mut msg:MSG=zeroed();
     while Instant::now()<until{
         if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){
-            if a.cache.drain()&&a.search_window!=0{InvalidateRect(a.search_window as HWND,null(),0);}
+            if a.cache.drain(){
+                for id in [a.search_window,a.bar,a.menu]{if id!=0{InvalidateRect(id as HWND,null(),0);}}
+            }
         }}
         while PeekMessageW(&mut msg,null_mut(),0,0,PM_REMOVE)!=0{TranslateMessage(&msg);DispatchMessageW(&msg);}
         std::thread::sleep(Duration::from_millis(10));
@@ -1214,7 +1244,10 @@ fn main(){
     unsafe{
         ui::set_english(settings_view::Options::load().english);
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        if std::env::args().any(|a|a=="--spotlight-demo"){DPI.store(GetDpiForSystem().max(96),Ordering::Relaxed);spotlight_demo();return}
+        if std::env::args().any(|a|a=="--spotlight-demo"||a=="--windows-demo"){
+            let windows=std::env::args().any(|a|a=="--windows-demo");
+            DPI.store(GetDpiForSystem().max(96),Ordering::Relaxed);spotlight_demo(windows);return
+        }
         if std::env::args().any(|a|a=="--switcher-probe"){DPI.store(GetDpiForSystem().max(96),Ordering::Relaxed);switcher_probe();return}
         DPI.store(GetDpiForSystem().max(96),Ordering::Relaxed);
         let instance=CreateMutexW(null(),0,wide("Local\\RustShellSession").as_ptr()); if instance.is_null() || GetLastError()==ERROR_ALREADY_EXISTS{return} let _co=Com::init();

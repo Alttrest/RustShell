@@ -15,6 +15,12 @@ RustShell provides an alternative taskbar, Dock, app search, and window switcher
 
 The screenshot shows the running Spotlight panel on a custom demonstration backdrop. The backdrop is only used in the demo session.
 
+### Windows taskbar and Start
+
+<p align="center"><img src="docs/windows-desktop.png" alt="RustShell Windows-style taskbar and Start menu running on the demo backdrop" width="900"></p>
+
+The Windows-style taskbar and Start menu are shown in a live demo session.
+
 ## Features
 
 | Component | Function |
@@ -24,6 +30,7 @@ The screenshot shows the running Spotlight panel on a custom demonstration backd
 | Alt+Tab | Window cards, previews, and close controls |
 | Start | Pinned apps and search |
 | Sound | Output volume, mute, and per-app volume |
+| Network | Internet status in the Windows taskbar, with shortcuts to Windows network and Wi-Fi settings |
 | Task Manager | Processes, resource usage, and performance graphs |
 | Screen capture | Screenshot selection and recording tools |
 | Calendar and weather | Windows local time and location-based weather |
@@ -33,7 +40,7 @@ The screenshot shows the running Spotlight panel on a custom demonstration backd
 
 <p><img src="docs/install.svg" alt="Download, select region, and install" width="900"></p>
 
-1. Download `RustShell-Setup-7.1.0.exe` from GitHub Releases.
+1. Download `RustShell-Setup-7.1.1.exe` from GitHub Releases.
 2. Open it and choose an installation folder and optional weather city.
 3. Select **Install and open**.
 
@@ -73,7 +80,7 @@ The installer and SHA-256 checksum are written to `dist/`. The installer embeds 
 
 An optional Windows release workflow is provided in `tools/release-workflow.yml`. To enable it, copy it to `.github/workflows/release.yml` with GitHub workflow permission. The workflow builds and uploads the installer when a version tag is pushed.
 
-You can also publish manually after running the build script with `gh release create v7.1.0 dist/RustShell-Setup-7.1.0.exe dist/SHA256SUMS.txt`. Update version strings and installer filenames for each release.
+You can also publish manually after running the build script with `gh release create v7.1.1 dist/RustShell-Setup-7.1.1.exe dist/SHA256SUMS.txt`. Update version strings and installer filenames for each release.
 
 ## License
 

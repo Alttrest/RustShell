@@ -7,6 +7,8 @@ pub fn tr(s:&str)->Cow<'_,str>{
     if !english(){return Cow::Borrowed(s)}
     let translated=match s{
         "Ara"=>"Search","Arke ile aç"=>"Open with Arke","Ayarlar"=>"Settings","Sonuçlar"=>"Results",
+        "İnternet bağlı"=>"Internet connected","İnternet bağlantısı yok"=>"No internet connection",
+        "Ağ ayarları"=>"Network settings","Wi-Fi ayarları"=>"Wi-Fi settings",
         "Alt çubuk"=>"Taskbar","Alt çubuk görünümünü seç"=>"Choose a taskbar appearance",
         "Genel"=>"General","Yazılım güncelleme"=>"Software update","Alt+Tab"=>"Alt+Tab",
         "Aynı uygulamanın pencerelerini grupla"=>"Group windows from the same app",

@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][int]$ProcessId, [string]$Output = "docs/live-spotlight.png", [switch]$FullScreen)
+param([Parameter(Mandatory=$true)][int]$ProcessId, [string]$Output = "docs/live-spotlight.png", [switch]$FullScreen, [int]$PanelKind = 14)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 Add-Type @'
@@ -23,15 +23,13 @@ public static class ShellCapture {
 }
 '@
 $bar = [ShellCapture]::Find($ProcessId,0)
-$existing = [ShellCapture]::Find($ProcessId,14)
-if ($existing -eq [IntPtr]::Zero) { throw 'Spotlight paneli bulunamadı. Önce --spotlight-demo çalıştırın.' }
 $panel = [IntPtr]::Zero
 try {
     for ($i=0; $i -lt 40 -and $panel -eq [IntPtr]::Zero; $i++) {
         Start-Sleep -Milliseconds 100
-        $panel = [ShellCapture]::Find($ProcessId,14)
+        $panel = [ShellCapture]::Find($ProcessId,$PanelKind)
     }
-    if ($panel -eq [IntPtr]::Zero) { throw 'Spotlight açılmadı.' }
+    if ($panel -eq [IntPtr]::Zero) { throw 'The requested demo panel was not found.' }
     Start-Sleep -Milliseconds 400
     $rect = New-Object ShellCapture+Rect
     $captureWindow = if ($FullScreen) { [ShellCapture]::Find($ProcessId,15) } else { $panel }
