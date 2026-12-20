@@ -23,11 +23,11 @@ Live Windows test capture showing the light Start menu with app search, pinned a
 
 The screenshot shows the running Spotlight panel on a custom demonstration backdrop. The backdrop is only used in the demo session.
 
-### Windows taskbar and Start
+### Windows network status
 
 <p align="center"><img src="docs/windows-desktop.png" alt="RustShell Windows-style taskbar and Start menu running on the demo backdrop" width="900"></p>
 
-The Windows-style taskbar and Start menu are shown in a live demo session.
+This live demo shows the internet status icon in the Windows taskbar. Select it to open network or Wi-Fi settings.
 
 ## Features
 
