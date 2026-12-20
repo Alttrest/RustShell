@@ -1,0 +1,39 @@
+name: Windows release
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test
+        run: cargo test --locked
+      - name: Build installer
+        shell: powershell
+        run: .\installer\build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RustShell-setup
+          path: |
+            dist/*.exe
+            dist/SHA256SUMS.txt
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag dist/RustShell-Setup-7.1.0.exe dist/SHA256SUMS.txt --clobber
+          } else {
+            gh release create $tag dist/RustShell-Setup-7.1.0.exe dist/SHA256SUMS.txt --title "RustShell $tag" --generate-notes
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

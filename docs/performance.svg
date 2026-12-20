@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 330" role="img" aria-label="Alt Tab ölçüm sonuçları">
+  <rect width="900" height="330" rx="18" fill="#172239"/>
+  <g font-family="Segoe UI,Arial,sans-serif" fill="#edf3ff">
+    <text x="28" y="38" font-size="22" font-weight="700">Alt+Tab · 3 local runs</text>
+    <text x="28" y="62" font-size="14" fill="#b6c6dc">Separate test process · 11 window cards</text>
+    <text x="28" y="103" font-size="16" font-weight="600">Working set (MiB)</text>
+    <text x="460" y="103" font-size="16" font-weight="600">Painting and DWM flush (ms)</text>
+  </g>
+  <g font-family="Segoe UI,Arial,sans-serif" font-size="13" fill="#c9d6e9">
+    <text x="28" y="143">Idle</text><text x="28" y="190">1 · Open</text><text x="28" y="237">2 · Open</text><text x="28" y="284">3 · Open</text>
+    <text x="460" y="143">1</text><text x="460" y="190">2</text><text x="460" y="237">3</text>
+  </g>
+  <g fill="#65a7f5"><rect x="112" y="124" width="151" height="25" rx="5"/><rect x="112" y="171" width="228" height="25" rx="5"/><rect x="112" y="218" width="230" height="25" rx="5"/><rect x="112" y="265" width="230" height="25" rx="5"/></g>
+  <g fill="#a497ed"><rect x="490" y="124" width="207" height="25" rx="5"/><rect x="490" y="171" width="195" height="25" rx="5"/><rect x="490" y="218" width="196" height="25" rx="5"/></g>
+  <g font-family="Segoe UI,Arial,sans-serif" font-size="14" fill="#fff">
+    <text x="270" y="142">42.0</text><text x="347" y="189">63.4</text><text x="349" y="236">63.9</text><text x="349" y="283">63.8</text>
+    <text x="704" y="142">59.02</text><text x="692" y="189">55.78</text><text x="693" y="236">55.89</text>
+  </g>
+</svg>

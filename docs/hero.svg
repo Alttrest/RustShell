@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 320" role="img" aria-label="RustShell masaüstü">
+  <defs>
+    <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#101a32"/><stop offset=".55" stop-color="#284b80"/><stop offset="1" stop-color="#6d5ea4"/></linearGradient>
+    <linearGradient id="glass" x2="0" y2="1"><stop stop-color="#fff" stop-opacity=".32"/><stop offset="1" stop-color="#fff" stop-opacity=".09"/></linearGradient>
+    <filter id="blur"><feGaussianBlur stdDeviation="28"/></filter>
+  </defs>
+  <rect width="960" height="320" rx="24" fill="url(#bg)"/>
+  <g filter="url(#blur)" opacity=".5"><circle cx="725" cy="60" r="108" fill="#68d5e9"/><circle cx="530" cy="300" r="115" fill="#ad80ff"/></g>
+  <g fill="#fff" font-family="Segoe UI,Arial,sans-serif"><text x="48" y="115" font-size="52" font-weight="700">RustShell</text><text x="50" y="157" font-size="20" opacity=".85">A Rust-powered Windows desktop</text><text x="50" y="204" font-size="14" opacity=".7">Dock · Spotlight · Alt+Tab · Task Manager</text></g>
+  <rect x="528" y="49" width="374" height="207" rx="16" fill="url(#glass)" stroke="#fff" stroke-opacity=".38"/>
+  <rect x="558" y="79" width="310" height="133" rx="13" fill="#e4e6ee" fill-opacity=".85" stroke="#fff" stroke-opacity=".65"/>
+  <circle cx="579" cy="101" r="6" fill="none" stroke="#30384d" stroke-width="2"/><path d="m583 105 5 5" stroke="#30384d" stroke-width="2"/>
+  <text x="595" y="107" font-family="Segoe UI,Arial" font-size="15" fill="#39435c">Spotlight Search</text>
+  <path d="M572 119h281" stroke="#8490ac" stroke-opacity=".6"/>
+  <g><rect x="601" y="139" width="31" height="31" rx="8" fill="#518dec"/><rect x="650" y="139" width="31" height="31" rx="8" fill="#ef6580"/><rect x="699" y="139" width="31" height="31" rx="8" fill="#56b69a"/><rect x="748" y="139" width="31" height="31" rx="8" fill="#f0ad56"/><rect x="797" y="139" width="31" height="31" rx="8" fill="#8e83eb"/></g>
+  <rect x="611" y="230" width="205" height="18" rx="9" fill="#fff" fill-opacity=".35"/>
+</svg>

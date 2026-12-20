@@ -1,0 +1,6 @@
+idle_working_set_mib=42.1
+open_working_set_mib=63.9
+show_call_ms=13.80
+paint_and_dwm_flush_ms=55.78
+visible=true
+window_cards=11

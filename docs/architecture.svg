@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 220" role="img" aria-label="RustShell bileşenleri">
+  <rect width="800" height="220" rx="16" fill="#182235"/>
+  <g fill="#263b58" stroke="#6687b4"><rect x="20" y="22" width="180" height="55" rx="10"/><rect x="213" y="22" width="180" height="55" rx="10"/><rect x="406" y="22" width="180" height="55" rx="10"/><rect x="599" y="22" width="180" height="55" rx="10"/><rect x="114" y="113" width="572" height="43" rx="10"/><rect x="114" y="174" width="572" height="30" rx="8"/></g>
+  <g stroke="#80b8ff" fill="none" stroke-width="2"><path d="M110 77v20h580V77M303 77v20m193-20v20M400 97v16m0 43v18"/></g>
+  <g fill="#e6efff" font-family="Segoe UI,Arial" font-size="16" text-anchor="middle"><text x="110" y="55">Dock / Start</text><text x="303" y="55">Spotlight</text><text x="496" y="55">Alt+Tab</text><text x="689" y="55">Task Manager</text><text x="400" y="140">RustShell · Win32 / GDI / DWM</text><text x="400" y="195" font-size="13">Windows API</text></g>
+</svg>
