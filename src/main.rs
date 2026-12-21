@@ -89,7 +89,7 @@ struct App {
     cache:icons::Cache, catalog:Vec<Item>, prefs:Preferences, tasks:Vec<tasks::Task>, pins:Vec<Item>,
     desktop:Vec<Item>, wallpaper:Option<Pixels>, sound:audio::Audio, sessions:Vec<audio::Session>, media:media::Track,
     bar:isize, bar_hidden:bool, bar_shape:(bool,i32,i32), dock_progress:f32,dock_activity:Instant,dock_dirty:bool,dock_hover:Option<usize>,desk:isize, menu:isize, popup:isize, recent:Vec<isize>, preview:isize, thumb:isize, preview_task:isize, hover_task:isize, hover_since:Instant, selection:Option<usize>, selected:Vec<usize>, drag:Option<(i32,i32,i32,i32)>,
-    search:String, menu_focus:Option<usize>, drag_item:Option<usize>, undo_desktop:Option<std::collections::HashMap<String,(i32,i32)>>, search_window:isize,saved:Vec<(isize,u32)>, last:Instant, clock_minute:i64,
+    search:String, menu_focus:Option<usize>, drag_item:Option<usize>, undo_desktop:Option<std::collections::HashMap<String,(i32,i32)>>, search_window:isize,saved:Vec<(isize,u32)>, last:Instant, clock_minute:i64, desktop_drag_frame:bool,
 }
 impl App{
     fn new()->Self{
@@ -106,7 +106,7 @@ impl App{
         if !pins.iter().any(|p|fold(&p.name).starts_with("firefox")){if let Some(firefox)=catalog.iter().find(|p|fold(&p.name)=="firefox"){pins.push(firefox.clone());}}
         let (w,h)=screen();
         Self{fullscreen_fit:None,settings:settings_view::Settings::new(),weather:weather::Weather::new(),widget:widget::Widget::load(),effects:effects::Effects::load(),desktop_menu:Default::default(),calendar:calendar::Calendar::new(),switch_state:switcher::Switcher::new(),capture_panel:0,capture_delay:0,record_duration:0,capture_due:None,preview_group:Vec::new(),preview_thumbs:Vec::new(),preview_cell:196,metrics:metrics::Metrics::default(),process_query:String::new(),notice:0,notice_time:Instant::now(),notice_path:None,notice_thumb:None,snip:0,snip_image:None,snip_drag:None,manager_view:Default::default(),manager:0,process_all:Vec::new(),processes:Vec::new(),process_last:Instant::now(),cache:icons::Cache::new(),catalog,desktop,wallpaper:wallpaper(px(w),px(h),&prefs.background),
-            prefs,tasks:tasks::scan(&[]),pins,sound:audio::read(),sessions:audio::sessions(),media:media::Track::default(),bar:0,bar_hidden:false,bar_shape:(false,0,0),dock_progress:1.0,dock_activity:Instant::now(),dock_dirty:true,dock_hover:None,desk:0,menu:0,popup:0,recent:Vec::new(),preview:0,thumb:0,preview_task:0,hover_task:0,hover_since:Instant::now(),selection:None,selected:Vec::new(),drag:None,search:String::new(),menu_focus:None,drag_item:None,undo_desktop:None,search_window:0,saved:Vec::new(),last:Instant::now(),clock_minute:0}
+            prefs,tasks:tasks::scan(&[]),pins,sound:audio::read(),sessions:audio::sessions(),media:media::Track::default(),bar:0,bar_hidden:false,bar_shape:(false,0,0),dock_progress:1.0,dock_activity:Instant::now(),dock_dirty:true,dock_hover:None,desk:0,menu:0,popup:0,recent:Vec::new(),preview:0,thumb:0,preview_task:0,hover_task:0,hover_since:Instant::now(),selection:None,selected:Vec::new(),drag:None,search:String::new(),menu_focus:None,drag_item:None,undo_desktop:None,search_window:0,saved:Vec::new(),last:Instant::now(),clock_minute:0,desktop_drag_frame:false}
     }
     fn slots(&self)->Vec<tasks::Slot>{
         let slots=tasks::slots(&self.pins,&self.tasks);
@@ -357,6 +357,8 @@ impl App{
     }
     fn paint_desktop(&mut self,c:&mut Surface,w:i32,h:i32){
         use std::hash::{Hash,Hasher};
+        if self.drag.is_some()||self.desktop_drag_frame{self.effects.partial=false;}
+        self.desktop_drag_frame=self.drag.is_some();
         let spots=if self.prefs.hide_desktop_icons{Vec::new()}else{desktop_pos(&self.desktop,&self.prefs,w,h)};
         let size=if self.prefs.large_desktop_icons{58}else if self.prefs.small{32}else{40};
         let mut hash=std::collections::hash_map::DefaultHasher::new();
@@ -378,13 +380,23 @@ impl App{
                         base.center(r(b.x+2,b.y+size+14,b.w-4,30),&it.name,12,400,WHITE);
                     }
                     *slot=Some((key,base));
+                    self.effects.partial=false;
                 }
             }
-            if let Some((_,base))=slot.as_ref(){unsafe{BitBlt(c.dc,0,0,c.w,c.h,base.dc,0,0,SRCCOPY);}}
+            if let Some((_,base))=slot.as_ref(){unsafe{
+                if self.effects.partial && self.drag.is_none() {
+                    for b in &self.effects.dirty {
+                        let v=b.raw();let l=v.left.max(0);let t=v.top.max(0);
+                        let r=v.right.min(c.w);let bot=v.bottom.min(c.h);
+                        if r>l&&bot>t{BitBlt(c.dc,l,t,r-l,bot-t,base.dc,l,t,SRCCOPY);}
+                    }
+                }else{BitBlt(c.dc,0,0,c.w,c.h,base.dc,0,0,SRCCOPY);}
+            }}
             else{c.fill(r(0,0,w,h),0x253956);}
         });
         self.effects.draw_falling(c,&self.weather,w,h);
         self.effects.deposits(c,&self.weather,&spots,size);
+        self.effects.partial=false;
         if self.prefs.hide_desktop_icons{return}
         if let Some((x0,y0,x1,y1))=self.drag {
             if self.drag_item.is_some() && ((x1-x0).abs()>5||(y1-y0).abs()>5){
@@ -541,7 +553,7 @@ impl App{
         self.update_bar_shape();
         if !self.switch_state.visible{let fg=tasks::foreground();if fg!=0&&self.tasks.iter().any(|t|t.hwnd==fg){self.recent.retain(|id|*id!=fg);self.recent.insert(0,fg);}self.recent.retain(|id|self.tasks.iter().any(|t|t.hwnd==*id));}
         let icons_changed=self.cache.drain();
-        if icons_changed{DESKTOP_BASE.with(|slot|*slot.borrow_mut()=None);}
+        if icons_changed{DESKTOP_BASE.with(|slot|*slot.borrow_mut()=None);unsafe{if self.desk!=0{InvalidateRect(self.desk as HWND,null(),0);}}}
         let mut content_changed=false;
         let poll_ms=if self.menu!=0||self.popup!=0{750}else{1500};
         if self.last.elapsed()>Duration::from_millis(poll_ms){
@@ -705,6 +717,8 @@ unsafe fn show_desktop_menu(a:&mut App,x:i32,y:i32){
     a.desktop_menu.x=x;a.desktop_menu.y=y;a.desktop_menu.slider=0;a.desktop_menu.hover=-1;
     let menu=create(16,left,top,desktop_menu::WIDTH,desktop_menu::HEIGHT,true);
     a.desktop_menu.hwnd=menu as isize;SetForegroundWindow(menu);
+    // Creation can synchronously validate the first paint while App is locked.
+    InvalidateRect(menu,null(),0);
 }
 unsafe fn show_desktop_widget(a:&mut App,mode:u8){
     if a.widget.hwnd!=0{DestroyWindow(a.widget.hwnd as HWND);a.widget.hwnd=0;}
@@ -919,7 +933,7 @@ unsafe extern "system" fn wnd(h:HWND,m:u32,w:WPARAM,l:LPARAM)->LRESULT{
         WM_TIMER=>{
             if kind==0&&w==1{switcher::update_game_guard();
                 if network::refresh(){InvalidateRect(h,null(),0);}
-                if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){if a.weather.tick(){InvalidateRect(h,null(),0);if a.widget.hwnd!=0{InvalidateRect(a.widget.hwnd as HWND,null(),0);}}}}
+                if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){if a.weather.tick(){a.effects.clear_frame();InvalidateRect(h,null(),0);if a.desk!=0{InvalidateRect(a.desk as HWND,null(),0);}if a.widget.hwnd!=0{InvalidateRect(a.widget.hwnd as HWND,null(),0);}}}}
             }
             if kind==0&&w==1{if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){
                 if let Some((due,video))=a.capture_due{
@@ -946,13 +960,21 @@ unsafe extern "system" fn wnd(h:HWND,m:u32,w:WPARAM,l:LPARAM)->LRESULT{
                         if last.elapsed()>=Duration::from_millis(80){InvalidateRect(a.widget.hwnd as HWND,null(),0);*last=Instant::now();}
                     }
                     if !a.bar_hidden{hover_preview(&mut a);}}}
-                if let Some(app)=APP.get(){if let Ok(a)=app.try_lock(){
-                    if a.desk!=0&&a.effects.current(&a.weather)!=effects::Effect::None{
+                if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){
+                    if a.desk!=0&&a.desktop_menu.hwnd==0&&a.menu==0&&a.popup==0&&a.effects.current(&a.weather)!=effects::Effect::None{
                         static LAST_EFFECT:OnceLock<Mutex<Instant>>=OnceLock::new();
                         let mut last=LAST_EFFECT.get_or_init(||Mutex::new(Instant::now())).lock().unwrap();
-                        if last.elapsed()>=Duration::from_millis(200){
+                        if last.elapsed()>=Duration::from_millis(75){
                             let fg=GetForegroundWindow();
-                            if fg==a.desk as HWND||fg==a.bar as HWND||fg.is_null(){InvalidateRect(a.desk as HWND,null(),0);}
+                            if fg==a.desk as HWND||fg==a.bar as HWND||fg.is_null(){
+                                let (w,h)=screen();let App{effects,weather,..}=&mut *a;let regions=effects.advance(weather,w,h);
+                                let region=CreateRectRgn(0,0,0,0);
+                                if !region.is_null(){
+                                    for b in regions{let v=b.raw();let part=CreateRectRgn(v.left,v.top,v.right,v.bottom);
+                                        if !part.is_null(){CombineRgn(region,region,part,RGN_OR);DeleteObject(part);}}
+                                    InvalidateRgn(a.desk as HWND,region,0);DeleteObject(region);
+                                }
+                            }
                             *last=Instant::now();
                         }
                     }
@@ -1380,7 +1402,7 @@ unsafe extern "system" fn wnd(h:HWND,m:u32,w:WPARAM,l:LPARAM)->LRESULT{
                 if a.desktop_menu.slider!=0{a.desktop_menu.slider=0;ReleaseCapture();a.effects.save();return 0}
                 if (254..282).contains(&y){
                     let idx=((x-12)/61).clamp(0,4) as usize;
-                    a.effects.set([1,2,3,4,0][idx]);InvalidateRect(h,null(),0);
+                    a.effects.set([1,2,3,4,0][idx]);InvalidateRect(h,null(),0);InvalidateRect(a.desk as HWND,null(),0);
                 }else if (44..212).contains(&y){
                     let row=(y-44)/42;let dx=a.desktop_menu.x;let dy=a.desktop_menu.y;
                     let desk=a.desk as HWND;a.desktop_menu.hwnd=0;DestroyWindow(h);

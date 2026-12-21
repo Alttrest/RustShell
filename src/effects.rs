@@ -8,18 +8,22 @@ pub struct Effects{
     #[serde(default="default_speed")] pub speed:u8,
     #[serde(default="default_density")] pub density:u8,
     #[serde(skip)] motion_offset:f32,
+    #[serde(skip)] particles:Vec<Particle>,
+    #[serde(skip)] pub dirty:Vec<R>,
+    #[serde(skip)] pub partial:bool,
+    #[serde(skip)] deposit_stage:u8,
     #[serde(skip,default="Instant::now")] start:Instant,
 }
 fn default_speed()->u8{40}
 fn default_density()->u8{25}
 impl Default for Effects{
-    fn default()->Self{Self{mode:1,speed:default_speed(),density:default_density(),motion_offset:0.0,start:Instant::now()}}
+    fn default()->Self{Self{mode:1,speed:default_speed(),density:default_density(),motion_offset:0.0,particles:Vec::new(),dirty:Vec::new(),partial:false,deposit_stage:0,start:Instant::now()}}
 }
 impl Effects{
     fn path()->PathBuf{platform::local().join("RustShell/desktop-effects.json")}
     pub fn load()->Self{std::fs::read(Self::path()).ok().and_then(|v|serde_json::from_slice(&v).ok()).unwrap_or_default()}
     pub fn set(&mut self,mode:u8){
-        self.mode=mode.min(4);self.start=Instant::now();self.motion_offset=0.0;
+        self.mode=mode.min(4);self.start=Instant::now();self.motion_offset=0.0;self.particles.clear();self.dirty.clear();self.partial=false;self.deposit_stage=0;
         let path=Self::path();if let Some(p)=path.parent(){let _=std::fs::create_dir_all(p);}
         if let Ok(v)=serde_json::to_vec(self){let _=std::fs::write(path,v);}
     }
@@ -41,34 +45,48 @@ impl Effects{
             _=>weather.code().map(from_weather).unwrap_or(Effect::None),
         }
     }
-    pub fn draw_falling(&self,c:&mut Surface,weather:&weather::Weather,w:i32,h:i32){
+    pub fn clear_frame(&mut self){self.particles.clear();self.dirty.clear();self.partial=false;self.deposit_stage=0;}
+    pub fn advance(&mut self,weather:&weather::Weather,w:i32,h:i32)->Vec<R>{
+        let mut dirty:Vec<R>=self.particles.iter().map(|p|p.bounds).collect();
+        self.particles.clear();
         let effect=self.current(weather);
-        if effect==Effect::None||w<40||h<40||self.density==0{return}
-        let t=self.start.elapsed().as_secs_f32()*self.speed_factor()+self.motion_offset;
-        let mut pixels=Raster::new(c);
-        for i in 0..(90*self.density as u32/100){
-            let seed=i.wrapping_mul(2654435761).wrapping_add(19);
-            let depth=(i%3) as f32;
-            let sx=(seed%10007) as f32/10007.0*w as f32;
-            let sy=(seed.rotate_left(13)%10009) as f32/10009.0*h as f32;
-            let speed=match effect{Effect::Rain=>150.0+depth*65.0,Effect::Snow=>12.0+depth*9.0,_=>20.0+depth*12.0};
-            let drift=match effect{Effect::Rain=>t*18.0,Effect::Leaves=>t*15.0+(t*1.4+i as f32).sin()*18.0,_=>t*5.0+(t*0.7+i as f32).sin()*9.0};
-            let x=(sx+drift).rem_euclid(w as f32) as i32;
-            let y=(sy+t*speed).rem_euclid(h as f32) as i32;
-            match effect{
-                Effect::Snow=>{let size=2+depth as i32;pixels.ellipse(r(x,y,size,size),if depth>0.0{0xe7f3ff}else{0xa5bdd8});},
-                Effect::Leaves=>{let width=5+((t*2.0+i as f32).sin().abs()*4.0) as i32;
-                    pixels.ellipse(r(x,y,width,5),[0xdf963d,0xb9572d,0xd4b343][i as usize%3]);
-                    pixels.rect(r(x+width-2,y+4,2,3),0x9b622e);},
-                Effect::Rain=>pixels.rect(r(x,y,2,9+depth as i32*2),0x8abce1),
-                Effect::None=>(),
+        if effect!=Effect::None&&w>=40&&h>=40{
+            let t=self.start.elapsed().as_secs_f32()*self.speed_factor()+self.motion_offset;
+            for i in 0..(90*self.density as u32/100){
+                let seed=i.wrapping_mul(2654435761).wrapping_add(19);
+                let depth=(i%3) as f32;
+                let sx=(seed%10007) as f32/10007.0*w as f32;
+                let sy=(seed.rotate_left(13)%10009) as f32/10009.0*h as f32;
+                let speed=match effect{Effect::Rain=>150.0+depth*65.0,Effect::Snow=>12.0+depth*9.0,_=>20.0+depth*12.0};
+                let drift=match effect{Effect::Rain=>t*18.0,Effect::Leaves=>t*15.0+(t*1.4+i as f32).sin()*18.0,_=>t*5.0+(t*0.7+i as f32).sin()*9.0};
+                let x=(sx+drift).rem_euclid(w as f32) as i32;
+                let y=(sy+t*speed).rem_euclid(h as f32) as i32;
+                let (bounds,color,ellipse)=match effect{
+                    Effect::Snow=>{let size=2+depth as i32;(r(x,y,size,size),if depth>0.0{0xe7f3ff}else{0xa5bdd8},true)},
+                    Effect::Leaves=>{let width=5+((t*2.0+i as f32).sin().abs()*4.0) as i32;
+                        (r(x,y,width,5),[0xdf963d,0xb9572d,0xd4b343][i as usize%3],true)},
+                    _=>(r(x,y,2,9+depth as i32*2),0x8abce1,false),
+                };
+                self.particles.push(Particle{bounds,color,ellipse});
             }
         }
+        dirty.extend(self.particles.iter().map(|p|p.bounds));
+        let stage=(1+(self.start.elapsed().as_secs()/12).min(5) as u8).min(6);
+        if stage!=self.deposit_stage{
+            self.deposit_stage=stage;self.partial=false;
+            dirty.clear();dirty.push(r(0,0,w,h));
+        }else{self.partial=true;}
+        self.dirty=dirty.clone();dirty
+    }
+    pub fn draw_falling(&self,c:&mut Surface,_weather:&weather::Weather,_w:i32,_h:i32){
+        if self.particles.is_empty(){return}
+        let mut pixels=Raster::new(c);
+        for p in &self.particles{pixels.shape(p.bounds,p.color,p.ellipse);}
     }
     pub fn deposits(&self,c:&mut Surface,weather:&weather::Weather,spots:&[R],size:i32){
         let effect=self.current(weather);
         if !matches!(effect,Effect::Snow|Effect::Leaves){return}
-        let amount=(1+(self.start.elapsed().as_secs_f32()/12.0) as i32).min(6);
+        let amount=(1+(self.start.elapsed().as_secs()/12).min(5) as i32).min(6);
         let mut pixels=Raster::new(c);
         for (index,b) in spots.iter().enumerate(){
             if b.x<0{continue}
@@ -87,6 +105,7 @@ impl Effects{
     }
 
 }
+struct Particle{bounds:R,color:u32,ellipse:bool}
 // Flush GDI once per batch, then draw small particles directly into the DIB.
 struct Raster<'a>{data:&'a mut [u8],w:i32,h:i32}
 impl<'a> Raster<'a>{
