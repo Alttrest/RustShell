@@ -1,7 +1,7 @@
 use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager as Manager;
 use std::sync::{OnceLock,Mutex,atomic::{AtomicBool,Ordering}};
 #[derive(Clone,Default)]
-pub struct Track{pub title:String,pub playing:bool,pub cover:Option<super::Pixels>,pub source:String,pub video:bool}
+pub struct Track{pub title:String,pub playing:bool,pub cover:Option<std::sync::Arc<super::Pixels>>,pub source:String,pub video:bool}
 static CACHE:OnceLock<Mutex<Track>>=OnceLock::new();
 static BUSY:AtomicBool=AtomicBool::new(false);
 static ART:OnceLock<Mutex<(String,std::time::Instant)>>=OnceLock::new();
@@ -24,7 +24,7 @@ pub fn read()->Track{
                     std::thread::spawn(move||{
                         let _com=super::Com::init();
                         if let Some((actual,cover))=artwork(){
-                            if actual==title{if let Some(cache)=CACHE.get(){let mut track=cache.lock().unwrap();if track.title==title{track.cover=Some(cover);}}}
+                            if actual==title{if let Some(cache)=CACHE.get(){let mut track=cache.lock().unwrap();if track.title==title{track.cover=Some(std::sync::Arc::new(cover.resize(super::px(42))));}}}
                         }
                     });
                 }

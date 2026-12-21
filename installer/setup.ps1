@@ -106,7 +106,7 @@ try {
         exit 0
     }
     $form = New-Object System.Windows.Forms.Form
-    $form.Text = 'RustShell 7.3.4 Kurulum'
+    $form.Text = 'RustShell 7.3.5 Kurulum'
     $form.ClientSize = New-Object System.Drawing.Size(560, 400)
     $form.StartPosition = 'CenterScreen'
     $form.FormBorderStyle = 'FixedDialog'
@@ -272,7 +272,7 @@ try {
     if ($shortcut.Checked) { New-RustShellShortcut (Join-Path $desktop 'RustShell.lnk') $target }
     New-Item -Path $uninstallKey -Force | Out-Null
     New-ItemProperty -Path $uninstallKey -Name DisplayName -Value 'RustShell' -PropertyType String -Force | Out-Null
-    New-ItemProperty -Path $uninstallKey -Name DisplayVersion -Value '7.3.4' -PropertyType String -Force | Out-Null
+    New-ItemProperty -Path $uninstallKey -Name DisplayVersion -Value '7.3.5' -PropertyType String -Force | Out-Null
     New-ItemProperty -Path $uninstallKey -Name InstallLocation -Value $dir -PropertyType String -Force | Out-Null
     New-ItemProperty -Path $uninstallKey -Name UninstallString -Value ('"' + (Join-Path $dir 'uninstall.exe') + '"') -PropertyType String -Force | Out-Null
     Start-Process -FilePath $target -WorkingDirectory $dir

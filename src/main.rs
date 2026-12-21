@@ -67,6 +67,11 @@ mod dock_tests{
         }
     }
 }
+// GDI surfaces stay on the UI thread that created them.
+thread_local!{
+    static DESKTOP_BASE:std::cell::RefCell<Option<(u64,Surface)>>=const{std::cell::RefCell::new(None)};
+    static DESKTOP_FRAME:std::cell::RefCell<Option<Surface>>=const{std::cell::RefCell::new(None)};
+}
 static CLOSING:OnceLock<Mutex<std::collections::HashSet<isize>>>=OnceLock::new();
 pub fn wide(s:&str)->Vec<u16>{s.encode_utf16().chain(Some(0)).collect()}
 pub fn from_wide(s:&[u16])->String{String::from_utf16_lossy(&s[..s.iter().position(|v|*v==0).unwrap_or(s.len())])}
@@ -84,7 +89,7 @@ struct App {
     cache:icons::Cache, catalog:Vec<Item>, prefs:Preferences, tasks:Vec<tasks::Task>, pins:Vec<Item>,
     desktop:Vec<Item>, wallpaper:Option<Pixels>, sound:audio::Audio, sessions:Vec<audio::Session>, media:media::Track,
     bar:isize, bar_hidden:bool, bar_shape:(bool,i32,i32), dock_progress:f32,dock_activity:Instant,dock_dirty:bool,dock_hover:Option<usize>,desk:isize, menu:isize, popup:isize, recent:Vec<isize>, preview:isize, thumb:isize, preview_task:isize, hover_task:isize, hover_since:Instant, selection:Option<usize>, selected:Vec<usize>, drag:Option<(i32,i32,i32,i32)>,
-    search:String, menu_focus:Option<usize>, drag_item:Option<usize>, undo_desktop:Option<std::collections::HashMap<String,(i32,i32)>>, search_window:isize,saved:Vec<(isize,u32)>, last:Instant,
+    search:String, menu_focus:Option<usize>, drag_item:Option<usize>, undo_desktop:Option<std::collections::HashMap<String,(i32,i32)>>, search_window:isize,saved:Vec<(isize,u32)>, last:Instant, clock_minute:i64,
 }
 impl App{
     fn new()->Self{
@@ -101,7 +106,7 @@ impl App{
         if !pins.iter().any(|p|fold(&p.name).starts_with("firefox")){if let Some(firefox)=catalog.iter().find(|p|fold(&p.name)=="firefox"){pins.push(firefox.clone());}}
         let (w,h)=screen();
         Self{fullscreen_fit:None,settings:settings_view::Settings::new(),weather:weather::Weather::new(),widget:widget::Widget::load(),effects:effects::Effects::load(),desktop_menu:Default::default(),calendar:calendar::Calendar::new(),switch_state:switcher::Switcher::new(),capture_panel:0,capture_delay:0,record_duration:0,capture_due:None,preview_group:Vec::new(),preview_thumbs:Vec::new(),preview_cell:196,metrics:metrics::Metrics::default(),process_query:String::new(),notice:0,notice_time:Instant::now(),notice_path:None,notice_thumb:None,snip:0,snip_image:None,snip_drag:None,manager_view:Default::default(),manager:0,process_all:Vec::new(),processes:Vec::new(),process_last:Instant::now(),cache:icons::Cache::new(),catalog,desktop,wallpaper:wallpaper(px(w),px(h),&prefs.background),
-            prefs,tasks:tasks::scan(&[]),pins,sound:audio::read(),sessions:audio::sessions(),media:media::Track::default(),bar:0,bar_hidden:false,bar_shape:(false,0,0),dock_progress:1.0,dock_activity:Instant::now(),dock_dirty:true,dock_hover:None,desk:0,menu:0,popup:0,recent:Vec::new(),preview:0,thumb:0,preview_task:0,hover_task:0,hover_since:Instant::now(),selection:None,selected:Vec::new(),drag:None,search:String::new(),menu_focus:None,drag_item:None,undo_desktop:None,search_window:0,saved:Vec::new(),last:Instant::now()}
+            prefs,tasks:tasks::scan(&[]),pins,sound:audio::read(),sessions:audio::sessions(),media:media::Track::default(),bar:0,bar_hidden:false,bar_shape:(false,0,0),dock_progress:1.0,dock_activity:Instant::now(),dock_dirty:true,dock_hover:None,desk:0,menu:0,popup:0,recent:Vec::new(),preview:0,thumb:0,preview_task:0,hover_task:0,hover_since:Instant::now(),selection:None,selected:Vec::new(),drag:None,search:String::new(),menu_focus:None,drag_item:None,undo_desktop:None,search_window:0,saved:Vec::new(),last:Instant::now(),clock_minute:0}
     }
     fn slots(&self)->Vec<tasks::Slot>{
         let slots=tasks::slots(&self.pins,&self.tasks);
@@ -153,12 +158,12 @@ impl App{
             let (sw,sh)=screen();let height=self.bar_height();
             let mut pt:POINT=zeroed();GetCursorPos(&mut pt);
             let mut b:RECT=zeroed();GetWindowRect(self.bar as HWND,&mut b);
-            let start=self.start(sw);let end=start+self.slot_offset()+self.slots().len() as i32*44;
+            let (_,start,end)=self.bar_shape;let slot_count=((end-start-self.slot_offset())/44).max(0);
             let near=pt.y>=px(sh-2)||(self.dock_progress>0.1&&pt.y>=b.top+px(8)&&pt.y<b.bottom
                 &&pt.x>=px(start-14)&&pt.x<px(end+56));
             let slot_x=dip(pt.x)-start-self.slot_offset();
             let hover=if self.dock_progress>0.95&&pt.y>=b.top+px(13)&&pt.y<b.top+px(62)
-                &&slot_x>=0&&(slot_x/44) < self.slots().len() as i32{Some((slot_x/44) as usize)}else{None};
+                &&slot_x>=0&&(slot_x/44) < slot_count{Some((slot_x/44) as usize)}else{None};
             if hover!=self.dock_hover{self.dock_hover=hover;self.dock_dirty=true;InvalidateRect(self.bar as HWND,null(),0);}
             let keep=near||self.menu!=0||self.popup!=0||self.calendar.hwnd!=0||self.preview!=0;
             if keep{self.dock_activity=Instant::now();}
@@ -351,19 +356,36 @@ impl App{
         c.text(r(w-86,24,79,19),&now.format("%d.%m.%Y").to_string(),11,400,bar_ink);if !mac{c.fill(r(w-7,5,1,h-10),0xb4bac8);}
     }
     fn paint_desktop(&mut self,c:&mut Surface,w:i32,h:i32){
-        c.fill(r(0,0,w,h),0x253956);
-        if let Some(ref img)=self.wallpaper{c.backdrop(img)}
+        use std::hash::{Hash,Hasher};
+        let spots=if self.prefs.hide_desktop_icons{Vec::new()}else{desktop_pos(&self.desktop,&self.prefs,w,h)};
+        let size=if self.prefs.large_desktop_icons{58}else if self.prefs.small{32}else{40};
+        let mut hash=std::collections::hash_map::DefaultHasher::new();
+        (w,h,px(w),px(h),size,self.prefs.hide_desktop_icons).hash(&mut hash);
+        self.wallpaper.as_ref().map(|v|v.bytes.as_ptr() as usize).hash(&mut hash);
+        self.selection.hash(&mut hash);self.selected.hash(&mut hash);
+        for (it,b) in self.desktop.iter().zip(&spots){(&it.name,&it.icon,b.x,b.y,b.w,b.h).hash(&mut hash);}
+        let key=hash.finish();
+        DESKTOP_BASE.with(|slot|{
+            let mut slot=slot.borrow_mut();
+            if slot.as_ref().is_none_or(|(old,_)|*old!=key){
+                if let Some(mut base)=Surface::new(px(w),px(h)){
+                    base.fill(r(0,0,w,h),0x253956);
+                    if let Some(ref img)=self.wallpaper{base.backdrop(img);}
+                    for (i,(it,b)) in self.desktop.iter().zip(&spots).enumerate(){
+                        if b.x<0{continue}
+                        if self.selected.contains(&i)||self.selection==Some(i){base.round(*b,6,0x4077bd);}
+                        self.cache.draw(&mut base,r(b.x,b.y+5,b.w,size+10),size,&it.icon,&it.name);
+                        base.center(r(b.x+2,b.y+size+14,b.w-4,30),&it.name,12,400,WHITE);
+                    }
+                    *slot=Some((key,base));
+                }
+            }
+            if let Some((_,base))=slot.as_ref(){unsafe{BitBlt(c.dc,0,0,c.w,c.h,base.dc,0,0,SRCCOPY);}}
+            else{c.fill(r(0,0,w,h),0x253956);}
+        });
         self.effects.draw_falling(c,&self.weather,w,h);
+        self.effects.deposits(c,&self.weather,&spots,size);
         if self.prefs.hide_desktop_icons{return}
-        let spots=desktop_pos(&self.desktop,&self.prefs,w,h);
-        for (i,it) in self.desktop.iter().enumerate(){
-            let b=spots[i];if b.x<0{continue}
-            if self.selected.contains(&i)||self.selection==Some(i){c.round(b,6,0x4077bd)}
-            let size=if self.prefs.large_desktop_icons{58}else if self.prefs.small{32}else{40};
-            self.cache.draw(c,r(b.x,b.y+5,b.w,size+10),size,&it.icon,&it.name);
-            self.effects.deposit(c,&self.weather,b,size,i);
-            c.center(r(b.x+2,b.y+size+14,b.w-4,30),&it.name,12,400,WHITE);
-        }
         if let Some((x0,y0,x1,y1))=self.drag {
             if self.drag_item.is_some() && ((x1-x0).abs()>5||(y1-y0).abs()>5){
                 for &i in &self.selected{if let (Some(b),Some(it))=(spots.get(i),self.desktop.get(i)){
@@ -407,7 +429,7 @@ impl App{
             c.round(r(22,488,w-44,112),25,WHITE);
             c.round(r(35,497,92,92),46,0x22252c);
             for size in [84,72,60,48]{c.round(r(81-size/2,543-size/2,size,size),size/2,if size%24==0{0x30343c}else{0x292d35});}
-            if let Some(ref cover)=self.media.cover{let small=cover.resize(px(42));c.bitmap(r(59,521,44,44),&small);}else{c.glyph(r(59,521,44,44),"\u{e189}",22,WHITE);}
+            if let Some(ref cover)=self.media.cover{c.bitmap(r(59,521,44,44),cover);}else{c.glyph(r(59,521,44,44),"\u{e189}",22,WHITE);}
             c.text(r(138,510,w-310,26),"Şimdi çalıyor",15,600,INK);
             c.text(r(138,538,w-310,30),if self.media.title.is_empty(){"Medya oturumu yok"}else{&self.media.title},12,400,SUB);
             for (i,g) in ["\u{e892}",if self.media.playing{"\u{e769}"}else{"\u{e768}"},"\u{e893}"].iter().enumerate(){c.glyph(r(w-160+i as i32*44,516,38,45),g,20,INK);}
@@ -503,10 +525,11 @@ impl App{
     }
     fn refresh(&mut self){
         self.update_bar_shape();
+        let video_fullscreen=!self.settings.options.mac_bar&&tasks::fullscreen()&&media::foreground_video(&self.media);
         if !self.settings.options.mac_bar{
-            workarea::update(&mut self.fullscreen_fit,self.bar as HWND,media::foreground_video(&self.media));
+            workarea::update(&mut self.fullscreen_fit,self.bar as HWND,video_fullscreen);
         }else{workarea::restore(&mut self.fullscreen_fit);}
-        let full=!self.settings.options.mac_bar&&tasks::fullscreen()&&media::foreground_video(&self.media)
+        let full=video_fullscreen
             &&self.menu==0&&self.popup==0&&!self.switch_state.visible;
         if full!=self.bar_hidden && self.bar!=0{unsafe{
             ShowWindow(self.bar as HWND,if full{SW_HIDE}else{SW_SHOWNOACTIVATE});
@@ -518,12 +541,33 @@ impl App{
         self.update_bar_shape();
         if !self.switch_state.visible{let fg=tasks::foreground();if fg!=0&&self.tasks.iter().any(|t|t.hwnd==fg){self.recent.retain(|id|*id!=fg);self.recent.insert(0,fg);}self.recent.retain(|id|self.tasks.iter().any(|t|t.hwnd==*id));}
         let icons_changed=self.cache.drain();
-        if self.last.elapsed()>Duration::from_millis(750){
-            if let Some((sound,sessions))=audio::poll_background(){self.sound=sound;self.sessions=sessions;}
-            self.media=media::read();self.last=Instant::now()
+        if icons_changed{DESKTOP_BASE.with(|slot|*slot.borrow_mut()=None);}
+        let mut content_changed=false;
+        let poll_ms=if self.menu!=0||self.popup!=0{750}else{1500};
+        if self.last.elapsed()>Duration::from_millis(poll_ms){
+            if let Some((sound,sessions))=audio::poll_background(){
+                content_changed|=self.sound!=sound||self.sessions!=sessions;
+                self.sound=sound;self.sessions=sessions;
+            }
+            let next=media::read();
+            let same_cover=match (&self.media.cover,&next.cover){
+                (Some(a),Some(b))=>std::sync::Arc::ptr_eq(a,b),(None,None)=>true,_=>false};
+            content_changed|=self.media.title!=next.title||self.media.playing!=next.playing
+                ||self.media.source!=next.source||self.media.video!=next.video||!same_cover;
+            self.media=next;self.last=Instant::now();
         }
+        let minute=chrono::Utc::now().timestamp()/60;
+        let clock_changed=self.clock_minute!=minute;self.clock_minute=minute;
         if self.settings.options.mac_bar&&(tasks_changed||icons_changed){self.dock_dirty=true;}
-        unsafe{if self.bar!=0&&(!self.settings.options.mac_bar||self.dock_dirty){InvalidateRect(self.bar as HWND,null(),0);}if self.menu!=0{InvalidateRect(self.menu as HWND,null(),0);}if self.popup!=0{InvalidateRect(self.popup as HWND,null(),0);}if icons_changed&&self.search_window!=0{InvalidateRect(self.search_window as HWND,null(),0);}}
+        unsafe{
+            if self.bar!=0&&(tasks_changed||icons_changed||content_changed||clock_changed||(self.settings.options.mac_bar&&self.dock_dirty)){
+                if self.settings.options.mac_bar{self.dock_dirty=true;}
+                InvalidateRect(self.bar as HWND,null(),0);
+            }
+            if content_changed&&self.menu!=0{InvalidateRect(self.menu as HWND,null(),0);}
+            if content_changed&&self.popup!=0{InvalidateRect(self.popup as HWND,null(),0);}
+            if icons_changed&&self.search_window!=0{InvalidateRect(self.search_window as HWND,null(),0);}
+        }
     }
 }
 fn a_selected_empty()->bool{APP.get().and_then(|a|a.try_lock().ok().map(|v|v.selected.is_empty())).unwrap_or(true)}
@@ -647,8 +691,8 @@ unsafe fn hover_preview(a:&mut App){
     }
     let mut target=0;let mut center=0;
     if pt.y>=bar.top&&pt.y<bar.bottom{
-        let (sw,_)=screen();let dx=dip(pt.x-bar.left)-a.start(sw)-a.slot_offset();
-        if dx>=0{let index=(dx/44) as usize;if let Some(slot)=a.slots().get(index){if let Some(id)=slot.hwnd{target=id;center=a.start(sw)+a.slot_offset()+index as i32*44+21;}}}
+        let (_,start,_)=a.bar_shape;let dx=dip(pt.x-bar.left)-start-a.slot_offset();
+        if dx>=0{let index=(dx/44) as usize;if let Some(slot)=a.slots().get(index){if let Some(id)=slot.hwnd{target=id;center=start+a.slot_offset()+index as i32*44+21;}}}
     }
     if target!=a.hover_task{a.hover_task=target;a.hover_since=Instant::now();if target==0{clear_preview(a);}return}
     if target!=0&&a.preview_task!=target&&a.hover_since.elapsed()>Duration::from_millis(400){show_preview(a,target,center);}
@@ -947,7 +991,17 @@ unsafe extern "system" fn wnd(h:HWND,m:u32,w:WPARAM,l:LPARAM)->LRESULT{
             let mut ps:PAINTSTRUCT=zeroed();let dc=BeginPaint(h,&mut ps);
             let mut b:RECT=zeroed();GetClientRect(h,&mut b);
             if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){
-                if kind==0&&a.settings.options.mac_bar&&!a.dock_dirty{
+                if kind==1{
+                    let (w,h)=(dip(b.right),dip(b.bottom));
+                    DESKTOP_FRAME.with(|slot|{
+                        let mut slot=slot.borrow_mut();
+                        if slot.as_ref().is_none_or(|c|c.w!=px(w)||c.h!=px(h)){*slot=Surface::new(px(w),px(h));}
+                        if let Some(c)=slot.as_mut(){
+                            a.paint_desktop(c,w,h);
+                            BitBlt(dc,0,0,b.right,b.bottom,c.dc,0,0,SRCCOPY);
+                        }
+                    });
+                }else if kind==0&&a.settings.options.mac_bar&&!a.dock_dirty{
                     // The compositor retains the last layered image during slide animation.
                 }else if kind==0&&a.settings.options.mac_bar{
                     a.dock_dirty=false;

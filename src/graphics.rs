@@ -216,3 +216,22 @@ mod tests{
 }
 
 
+
+#[cfg(test)]
+mod render_bench{
+    use super::*;
+    #[test]
+    #[ignore="manual GDI render benchmark"]
+    fn cached_wallpaper_copy(){
+        let (w,h)=(1920,1080);
+        let image=Pixels{w,h,bytes:vec![128;(w*h*4) as usize]};
+        let mut base=Surface::new(w,h).unwrap();let mut frame=Surface::new(w,h).unwrap();
+        base.backdrop(&image);
+        let start=Instant::now();
+        for _ in 0..30{frame.backdrop(&image);unsafe{GdiFlush();}}
+        let uncached=start.elapsed();let start=Instant::now();
+        for _ in 0..30{unsafe{BitBlt(frame.dc,0,0,w,h,base.dc,0,0,SRCCOPY);GdiFlush();}}
+        let cached=start.elapsed();
+        eprintln!("30 x 1080p wallpaper draws: StretchDIBits {uncached:?}, cached BitBlt {cached:?}");
+    }
+}

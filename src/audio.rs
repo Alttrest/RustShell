@@ -37,7 +37,7 @@ mod tests{
     #[test]fn audio_indicators(){let mut a=Audio{available:true,level:40,..Default::default()};assert_eq!(a.glyph(),"\u{e994}");a.muted=true;assert_eq!(a.glyph(),"\u{e74f}");}
 }
 
-#[derive(Clone,Debug)]
+#[derive(Clone,Debug,PartialEq,Eq)]
 pub struct Session {pub pid:u32,pub title:String,pub level:i32,pub muted:bool,pub active:bool}
 pub fn sessions()->Vec<Session>{unsafe{
     let Ok((dev,_))=endpoint()else{return Vec::new()};
