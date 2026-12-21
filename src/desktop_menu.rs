@@ -3,7 +3,7 @@ use super::*;
 #[derive(Default)]
 pub struct DesktopMenu{pub hwnd:isize,pub x:i32,pub y:i32,pub slider:u8,pub hover:i32}
 pub const WIDTH:i32=330;
-pub const HEIGHT:i32=420;
+pub const HEIGHT:i32=468;
 pub fn draw(c:&mut Surface,a:&App){
     c.round(r(0,0,WIDTH,HEIGHT),22,0xb5c2d4);
     c.round(r(1,1,WIDTH-2,HEIGHT-2),21,0xf3f6fb);
@@ -33,5 +33,9 @@ pub fn draw(c:&mut Surface,a:&App){
         c.round(r(15+width,y+22,21,21),11,0x3167cd);
         c.round(r(20+width,y+27,11,11),6,WHITE);
     }
+    c.round(r(12,414,WIDTH-24,40),12,0xffffff);
+    c.glyph(r(20,419,30,30),"\u{e713}",18,0x315a9c);
+    c.text(r(61,419,245,30),"Hava ayarları",14,500,INK);
+
 }
 pub fn slider(x:i32)->u8{((x-22)*100/(WIDTH-44)).clamp(0,100) as u8}

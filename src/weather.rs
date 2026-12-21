@@ -5,17 +5,18 @@ use std::{process::Command,os::windows::process::CommandExt,sync::mpsc::{self,Re
 
 #[derive(Clone,Default,Serialize,Deserialize)]
 struct Reading{date:String,temp:i32,code:u32,city:String}
-pub struct Weather{reading:Option<Reading>,rx:Receiver<Option<Reading>>,tx:Sender<Option<Reading>>,pending:bool,next:Instant}
+pub struct Weather{reading:Option<Reading>,rx:Receiver<(u64,Option<Reading>)>,tx:Sender<(u64,Option<Reading>)>,generation:u64,pending:bool,next:Instant}
 impl Weather{
     pub fn new()->Self{
         let (tx,rx)=mpsc::channel();
         let reading=std::fs::read(platform::local().join("RustShell/weather.json")).ok()
             .and_then(|v|serde_json::from_slice(&v).ok());
-        Self{reading,rx,tx,pending:false,next:Instant::now()}
+        Self{reading,rx,tx,generation:0,pending:false,next:Instant::now()}
     }
     pub fn tick(&mut self)->bool{
         let mut changed=false;
-        if let Ok(result)=self.rx.try_recv(){
+        if let Ok((generation,result))=self.rx.try_recv(){
+            if generation!=self.generation{return false}
             self.pending=false;
             if let Some(reading)=result{
                 let path=platform::local().join("RustShell/weather.json");
@@ -26,11 +27,18 @@ impl Weather{
         }
         let today=Local::now().date_naive();
         if !self.pending&&Instant::now()>=self.next{
-            self.pending=true;let tx=self.tx.clone();
-            std::thread::spawn(move||{let _=tx.send(fetch(today));});
+            self.pending=true;let tx=self.tx.clone();let generation=self.generation;
+            std::thread::spawn(move||{let _=tx.send((generation,fetch(today)));});
             changed=true;
         }
         changed
+    }
+    pub fn city()->String{std::fs::read_to_string(platform::local().join("RustShell/weather-city.txt")).unwrap_or_default().trim().to_string()}
+    pub fn set_city(&mut self,city:&str)->std::io::Result<()>{
+        let dir=platform::local().join("RustShell");std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join("weather-city.txt"),city.trim())?;
+        let _=std::fs::remove_file(dir.join("weather.json"));
+        self.generation=self.generation.wrapping_add(1);self.pending=false;self.reading=None;self.next=Instant::now();Ok(())
     }
     pub fn code(&self)->Option<u32>{self.reading.as_ref().filter(|v|v.date==Local::now().date_naive().to_string()).map(|v|v.code)}
     pub fn label(&self)->(String,String,&'static str){

@@ -80,7 +80,7 @@ impl Com{pub fn init()->Self{Self(unsafe{CoInitializeEx(null(),COINIT_APARTMENTT
 impl Drop for Com{fn drop(&mut self){if self.0{unsafe{CoUninitialize()}}}}
 struct App {
     fullscreen_fit:Option<workarea::Fit>,
-    settings:settings_view::Settings, weather:weather::Weather, widget:widget::Widget, effects:effects::Effects, desktop_menu:desktop_menu::DesktopMenu, calendar:calendar::Calendar,
+    settings:settings_view::Settings, weather:weather::Weather, widget:widget::Widget, effects:effects::Effects, desktop_menu:desktop_menu::DesktopMenu, weather_panel:isize, weather_city_edit:String, calendar:calendar::Calendar,
     switch_state:switcher::Switcher,
     capture_panel:isize, capture_delay:u64, record_duration:u64, capture_due:Option<(Instant,bool)>, preview_group:Vec<isize>, preview_thumbs:Vec<isize>, preview_cell:i32,
     metrics:metrics::Metrics, process_query:String, notice:isize, notice_time:Instant, notice_path:Option<PathBuf>, notice_thumb:Option<Pixels>,
@@ -105,7 +105,7 @@ impl App{
         let mut pins:Vec<Item>=prefs.pins.iter().map(|(n,p)|Item::new(n,p.clone())).collect();
         if !pins.iter().any(|p|fold(&p.name).starts_with("firefox")){if let Some(firefox)=catalog.iter().find(|p|fold(&p.name)=="firefox"){pins.push(firefox.clone());}}
         let (w,h)=screen();
-        Self{fullscreen_fit:None,settings:settings_view::Settings::new(),weather:weather::Weather::new(),widget:widget::Widget::load(),effects:effects::Effects::load(),desktop_menu:Default::default(),calendar:calendar::Calendar::new(),switch_state:switcher::Switcher::new(),capture_panel:0,capture_delay:0,record_duration:0,capture_due:None,preview_group:Vec::new(),preview_thumbs:Vec::new(),preview_cell:196,metrics:metrics::Metrics::default(),process_query:String::new(),notice:0,notice_time:Instant::now(),notice_path:None,notice_thumb:None,snip:0,snip_image:None,snip_drag:None,manager_view:Default::default(),manager:0,process_all:Vec::new(),processes:Vec::new(),process_last:Instant::now(),cache:icons::Cache::new(),catalog,desktop,wallpaper:wallpaper(px(w),px(h),&prefs.background),
+        Self{fullscreen_fit:None,settings:settings_view::Settings::new(),weather:weather::Weather::new(),widget:widget::Widget::load(),effects:effects::Effects::load(),desktop_menu:Default::default(),weather_panel:0,weather_city_edit:String::new(),calendar:calendar::Calendar::new(),switch_state:switcher::Switcher::new(),capture_panel:0,capture_delay:0,record_duration:0,capture_due:None,preview_group:Vec::new(),preview_thumbs:Vec::new(),preview_cell:196,metrics:metrics::Metrics::default(),process_query:String::new(),notice:0,notice_time:Instant::now(),notice_path:None,notice_thumb:None,snip:0,snip_image:None,snip_drag:None,manager_view:Default::default(),manager:0,process_all:Vec::new(),processes:Vec::new(),process_last:Instant::now(),cache:icons::Cache::new(),catalog,desktop,wallpaper:wallpaper(px(w),px(h),&prefs.background),
             prefs,tasks:tasks::scan(&[]),pins,sound:audio::read(),sessions:audio::sessions(),media:media::Track::default(),bar:0,bar_hidden:false,bar_shape:(false,0,0),dock_progress:1.0,dock_activity:Instant::now(),dock_dirty:true,dock_hover:None,desk:0,menu:0,popup:0,recent:Vec::new(),preview:0,thumb:0,preview_task:0,hover_task:0,hover_since:Instant::now(),selection:None,selected:Vec::new(),drag:None,search:String::new(),menu_focus:None,drag_item:None,undo_desktop:None,search_window:0,saved:Vec::new(),last:Instant::now(),clock_minute:0,desktop_drag_frame:false}
     }
     fn slots(&self)->Vec<tasks::Slot>{
@@ -183,6 +183,16 @@ impl App{
             1=>self.paint_desktop(&mut c,w,h),
             15=>self.widget.draw(&mut c,&self.weather,w,h),
             16=>desktop_menu::draw(&mut c,self),
+            17=>{
+                c.round(r(0,0,w,h),20,0xc5d2e3);c.round(r(1,1,w-2,h-2),19,0xf3f6fb);
+                c.text(r(20,12,w-65,30),"Hava ayarları",18,600,INK);
+                c.glyph(r(w-40,12,28,28),"\u{e8bb}",16,INK);
+                c.text(r(20,48,w-40,22),"Şehir · boş bırakılırsa otomatik",12,400,SUB);
+                c.round(r(18,74,w-36,34),10,0xffffff);
+                c.input(r(26,74,w-52,34),&self.weather_city_edit,"Otomatik konum",14,true);
+                c.round(r(w-118,120,100,32),10,0x3167cd);
+                c.center(r(w-118,120,100,32),"Kaydet",13,600,WHITE);
+            },
             2=>self.paint_menu(&mut c,w,h),
             3=>self.paint_volume(&mut c,w,h),
             7=>{if let Some(ref img)=self.snip_image{snipping::draw(&mut c,img,self.snip_drag);}},
@@ -709,6 +719,18 @@ unsafe fn hover_preview(a:&mut App){
     if target!=a.hover_task{a.hover_task=target;a.hover_since=Instant::now();if target==0{clear_preview(a);}return}
     if target!=0&&a.preview_task!=target&&a.hover_since.elapsed()>Duration::from_millis(400){show_preview(a,target,center);}
 }
+unsafe fn show_weather_settings(a:&mut App){
+    if a.weather_panel!=0{SetForegroundWindow(a.weather_panel as HWND);return}
+    a.weather_city_edit=weather::Weather::city();
+    let (w,h)=screen();let win=create(17,(w-380)/2,(h-170)/2,380,170,true);
+    a.weather_panel=win as isize;SetForegroundWindow(win);SetFocus(win);InvalidateRect(win,null(),0);
+}
+unsafe fn save_weather_settings(a:&mut App,h:HWND){
+    match a.weather.set_city(&a.weather_city_edit){
+        Ok(())=>{a.weather_panel=0;DestroyWindow(h);if a.desk!=0{InvalidateRect(a.desk as HWND,null(),0);}},
+        Err(e)=>{message(&e.to_string());}
+    }
+}
 unsafe fn show_desktop_menu(a:&mut App,x:i32,y:i32){
     if a.desktop_menu.hwnd!=0{DestroyWindow(a.desktop_menu.hwnd as HWND);a.desktop_menu.hwnd=0;}
     let (sw,sh)=screen();
@@ -1173,7 +1195,7 @@ unsafe extern "system" fn wnd(h:HWND,m:u32,w:WPARAM,l:LPARAM)->LRESULT{
                 InvalidateRect(h,null(),0);
             }}0
         },
-        WM_LBUTTONUP=>{
+        WM_LBUTTONUP if kind!=16&&kind!=17=>{
             let x=dip((l as u32&65535) as i16 as i32);let y=dip(((l as u32>>16)&65535) as i16 as i32);
             if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){
                 match kind{
@@ -1361,13 +1383,20 @@ unsafe extern "system" fn wnd(h:HWND,m:u32,w:WPARAM,l:LPARAM)->LRESULT{
             }}0
         },
         WM_RBUTTONUP if kind==5=>{if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){let id=a.preview_task;task_context(&mut a,id);}}0},
-        WM_RBUTTONUP if kind==1=>{
+        WM_RBUTTONDOWN if kind==1=>{PostMessageW(h,WM_APP+51,0,l);0},
+        m if m==WM_APP+51&&kind==1=>{
             let x=dip((l as u32&65535) as i16 as i32);let y=dip(((l as u32>>16)&65535) as i16 as i32);
-            if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){
-                let (sw,sh)=screen();
-                let hit=!a.prefs.hide_desktop_icons&&desktop_pos(&a.desktop,&a.prefs,sw,sh).iter().any(|b|b.has(x,y));
-                if hit{desktop_context(&mut a,h,x,y);}else{show_desktop_menu(&mut a,x,y);}
-            }}0
+            if let Some(app)=APP.get(){
+                if let Ok(mut a)=app.try_lock(){show_desktop_menu(&mut a,x,y);}
+                else{PostMessageW(h,WM_APP+51,0,l);}
+            }0
+        },
+        WM_CONTEXTMENU if kind==1=>{
+            let mut pt=POINT{x:(l as u32&65535) as i16 as i32,y:((l as u32>>16)&65535) as i16 as i32};
+            if l == -1{GetCursorPos(&mut pt);}
+            ScreenToClient(h,&mut pt);
+            let packed=((pt.y as u32&65535)<<16)|(pt.x as u32&65535);
+            PostMessageW(h,WM_APP+51,0,packed as isize);0
         },
         WM_LBUTTONDOWN if kind==16=>{
             let x=dip((l as u32&65535) as i16 as i32);let y=dip(((l as u32>>16)&65535) as i16 as i32);
@@ -1400,7 +1429,9 @@ unsafe extern "system" fn wnd(h:HWND,m:u32,w:WPARAM,l:LPARAM)->LRESULT{
             let x=dip((l as u32&65535) as i16 as i32);let y=dip(((l as u32>>16)&65535) as i16 as i32);
             if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){
                 if a.desktop_menu.slider!=0{a.desktop_menu.slider=0;ReleaseCapture();a.effects.save();return 0}
-                if (254..282).contains(&y){
+                if (414..454).contains(&y){
+                    a.desktop_menu.hwnd=0;DestroyWindow(h);show_weather_settings(&mut a);
+                }else if (254..282).contains(&y){
                     let idx=((x-12)/61).clamp(0,4) as usize;
                     a.effects.set([1,2,3,4,0][idx]);InvalidateRect(h,null(),0);InvalidateRect(a.desk as HWND,null(),0);
                 }else if (44..212).contains(&y){
@@ -1418,15 +1449,31 @@ unsafe extern "system" fn wnd(h:HWND,m:u32,w:WPARAM,l:LPARAM)->LRESULT{
                 }
             }}0
         },
-        WM_RBUTTONUP if kind==1=>{
-            let x=dip((l as u32&65535) as i16 as i32);let y=dip(((l as u32>>16)&65535) as i16 as i32);
-            if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){desktop_context(&mut a,h,x,y);}}
-            0
-        },
+        WM_RBUTTONUP if kind==1=>{0},
         WM_LBUTTONDBLCLK if kind==1=>{
             let x=dip((l as u32&65535) as i16 as i32);let y=dip(((l as u32>>16)&65535) as i16 as i32);
             if let Some(app)=APP.get(){if let Ok(a)=app.try_lock(){let (sw,sh)=screen();let b=desktop_pos(&a.desktop,&a.prefs,sw,sh);if let Some(i)=b.iter().position(|v|v.has(x,y)){launch_item(a.desktop[i].clone())}}}0
         }
+        WM_LBUTTONUP if kind==17=>{
+            let x=dip((l as u32&65535) as i16 as i32);let y=dip(((l as u32>>16)&65535) as i16 as i32);
+            if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){
+                let mut b:RECT=zeroed();GetClientRect(h,&mut b);let width=dip(b.right);
+                if y<44&&x>=width-44{a.weather_panel=0;DestroyWindow(h);}
+                else if y>=116&&x>=width-128{save_weather_settings(&mut a,h);}
+            }}0
+        },
+        WM_CHAR if kind==17=>{
+            if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){
+                let ch=char::from_u32(w as u32).unwrap_or('\0');
+                if ch=='\r'{save_weather_settings(&mut a,h);}
+                else if ch=='\u{8}'{a.weather_city_edit.pop();InvalidateRect(h,null(),0);}
+                else if !ch.is_control()&&a.weather_city_edit.chars().count()<80{a.weather_city_edit.push(ch);InvalidateRect(h,null(),0);}
+            }}0
+        },
+        WM_KEYDOWN if kind==17&&w==27=>{
+            if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){a.weather_panel=0;}}
+            DestroyWindow(h);0
+        },
         WM_CHAR if kind==14=>{
             if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){
                 let ch=char::from_u32(w as u32).unwrap_or('\0');
@@ -1509,7 +1556,7 @@ unsafe extern "system" fn wnd(h:HWND,m:u32,w:WPARAM,l:LPARAM)->LRESULT{
         },
         WM_KEYDOWN if w==27&&kind==6=>{if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){a.manager=0;}}DestroyWindow(h);0}
         WM_KEYDOWN if w==27&&(kind==2||kind==3)=>{close_panel(h);0}
-        WM_DESTROY=>{if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){if kind==16{a.desktop_menu.hwnd=0;a.desktop_menu.slider=0}else if kind==2{a.menu=0}else if kind==3{a.popup=0}else if kind==12{a.calendar.hwnd=0}else if kind==13{a.settings.hwnd=0}else if kind==14&&a.search_window==h as isize{a.search_window=0}}}0}
+        WM_DESTROY=>{if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){if kind==17{a.weather_panel=0}else if kind==16{a.desktop_menu.hwnd=0;a.desktop_menu.slider=0}else if kind==2{a.menu=0}else if kind==3{a.popup=0}else if kind==12{a.calendar.hwnd=0}else if kind==13{a.settings.hwnd=0}else if kind==14&&a.search_window==h as isize{a.search_window=0}}}0}
         _=>DefWindowProcW(h,m,w,l),
     }
 }
@@ -1552,7 +1599,7 @@ unsafe fn create(kind:isize,x:i32,y:i32,w:i32,h:i32,top:bool)->HWND{
     let initial_h=if animated&&!mac_motion{1}else{h};
     let handle=CreateWindowExW(ex,wide("RustShellV1").as_ptr(),wide("RustShell").as_ptr(),WS_POPUP,px(x),px(initial_y),px(w),px(initial_h),null_mut(),null_mut(),GetModuleHandleW(null()),null());
     if handle.is_null(){return handle}
-    if kind==8||kind==9||kind==10||kind==12||kind==13||kind==15||kind==16{let region=CreateRoundRectRgn(0,0,px(w)+1,px(h)+1,px(42),px(42));SetWindowRgn(handle,region,1);}
+    if kind==8||kind==9||kind==10||kind==12||kind==13||kind==15||kind==16||kind==17{let region=CreateRoundRectRgn(0,0,px(w)+1,px(h)+1,px(42),px(42));SetWindowRgn(handle,region,1);}
     SetWindowLongPtrW(handle,GWLP_USERDATA,kind);
     ShowWindow(handle,if kind==5||kind==4||kind==8||kind==10||kind==11||kind==15{SW_SHOWNOACTIVATE}else{SW_SHOW});
     if animated{

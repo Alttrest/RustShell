@@ -4,6 +4,7 @@ use super::*;
 pub enum Effect{None,Snow,Leaves,Rain}
 #[derive(serde::Serialize,serde::Deserialize)]
 pub struct Effects{
+    #[serde(default)] version:u8,
     pub mode:u8,
     #[serde(default="default_speed")] pub speed:u8,
     #[serde(default="default_density")] pub density:u8,
@@ -17,11 +18,15 @@ pub struct Effects{
 fn default_speed()->u8{40}
 fn default_density()->u8{25}
 impl Default for Effects{
-    fn default()->Self{Self{mode:1,speed:default_speed(),density:default_density(),motion_offset:0.0,particles:Vec::new(),dirty:Vec::new(),partial:false,deposit_stage:0,start:Instant::now()}}
+    fn default()->Self{Self{version:1,mode:0,speed:default_speed(),density:default_density(),motion_offset:0.0,particles:Vec::new(),dirty:Vec::new(),partial:false,deposit_stage:0,start:Instant::now()}}
 }
 impl Effects{
     fn path()->PathBuf{platform::local().join("RustShell/desktop-effects.json")}
-    pub fn load()->Self{std::fs::read(Self::path()).ok().and_then(|v|serde_json::from_slice(&v).ok()).unwrap_or_default()}
+    pub fn load()->Self{
+        let mut value:Self=std::fs::read(Self::path()).ok().and_then(|v|serde_json::from_slice(&v).ok()).unwrap_or_default();
+        if value.version==0{value.mode=0;value.version=1;value.save();}
+        value
+    }
     pub fn set(&mut self,mode:u8){
         self.mode=mode.min(4);self.start=Instant::now();self.motion_offset=0.0;self.particles.clear();self.dirty.clear();self.partial=false;self.deposit_stage=0;
         let path=Self::path();if let Some(p)=path.parent(){let _=std::fs::create_dir_all(p);}
