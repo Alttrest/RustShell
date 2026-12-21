@@ -32,6 +32,7 @@ impl Weather{
         }
         changed
     }
+    pub fn code(&self)->Option<u32>{self.reading.as_ref().filter(|v|v.date==Local::now().date_naive().to_string()).map(|v|v.code)}
     pub fn label(&self)->(String,String,&'static str){
         if let Some(v)=&self.reading{
             let (desc,icon)=condition(v.code);

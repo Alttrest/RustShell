@@ -16,6 +16,7 @@ mod thumbnail;
 mod calendar;
 mod weather;
 mod widget;
+mod effects;
 mod settings_view;
 mod glass;
 mod media;
@@ -73,7 +74,7 @@ impl Com{pub fn init()->Self{Self(unsafe{CoInitializeEx(null(),COINIT_APARTMENTT
 impl Drop for Com{fn drop(&mut self){if self.0{unsafe{CoUninitialize()}}}}
 struct App {
     fullscreen_fit:Option<workarea::Fit>,
-    settings:settings_view::Settings, weather:weather::Weather, widget:widget::Widget, calendar:calendar::Calendar,
+    settings:settings_view::Settings, weather:weather::Weather, widget:widget::Widget, effects:effects::Effects, calendar:calendar::Calendar,
     switch_state:switcher::Switcher,
     capture_panel:isize, capture_delay:u64, record_duration:u64, capture_due:Option<(Instant,bool)>, preview_group:Vec<isize>, preview_thumbs:Vec<isize>, preview_cell:i32,
     metrics:metrics::Metrics, process_query:String, notice:isize, notice_time:Instant, notice_path:Option<PathBuf>, notice_thumb:Option<Pixels>,
@@ -98,7 +99,7 @@ impl App{
         let mut pins:Vec<Item>=prefs.pins.iter().map(|(n,p)|Item::new(n,p.clone())).collect();
         if !pins.iter().any(|p|fold(&p.name).starts_with("firefox")){if let Some(firefox)=catalog.iter().find(|p|fold(&p.name)=="firefox"){pins.push(firefox.clone());}}
         let (w,h)=screen();
-        Self{fullscreen_fit:None,settings:settings_view::Settings::new(),weather:weather::Weather::new(),widget:widget::Widget::load(),calendar:calendar::Calendar::new(),switch_state:switcher::Switcher::new(),capture_panel:0,capture_delay:0,record_duration:0,capture_due:None,preview_group:Vec::new(),preview_thumbs:Vec::new(),preview_cell:196,metrics:metrics::Metrics::default(),process_query:String::new(),notice:0,notice_time:Instant::now(),notice_path:None,notice_thumb:None,snip:0,snip_image:None,snip_drag:None,manager_view:Default::default(),manager:0,process_all:Vec::new(),processes:Vec::new(),process_last:Instant::now(),cache:icons::Cache::new(),catalog,desktop,wallpaper:wallpaper(px(w),px(h),&prefs.background),
+        Self{fullscreen_fit:None,settings:settings_view::Settings::new(),weather:weather::Weather::new(),widget:widget::Widget::load(),effects:effects::Effects::load(),calendar:calendar::Calendar::new(),switch_state:switcher::Switcher::new(),capture_panel:0,capture_delay:0,record_duration:0,capture_due:None,preview_group:Vec::new(),preview_thumbs:Vec::new(),preview_cell:196,metrics:metrics::Metrics::default(),process_query:String::new(),notice:0,notice_time:Instant::now(),notice_path:None,notice_thumb:None,snip:0,snip_image:None,snip_drag:None,manager_view:Default::default(),manager:0,process_all:Vec::new(),processes:Vec::new(),process_last:Instant::now(),cache:icons::Cache::new(),catalog,desktop,wallpaper:wallpaper(px(w),px(h),&prefs.background),
             prefs,tasks:tasks::scan(&[]),pins,sound:audio::read(),sessions:audio::sessions(),media:media::Track::default(),bar:0,bar_hidden:false,bar_shape:(false,0,0),dock_progress:1.0,dock_activity:Instant::now(),dock_dirty:true,dock_hover:None,desk:0,menu:0,popup:0,recent:Vec::new(),preview:0,thumb:0,preview_task:0,hover_task:0,hover_since:Instant::now(),selection:None,selected:Vec::new(),drag:None,search:String::new(),menu_focus:None,drag_item:None,undo_desktop:None,search_window:0,saved:Vec::new(),last:Instant::now()}
     }
     fn slots(&self)->Vec<tasks::Slot>{
@@ -350,6 +351,7 @@ impl App{
     fn paint_desktop(&mut self,c:&mut Surface,w:i32,h:i32){
         c.fill(r(0,0,w,h),0x253956);
         if let Some(ref img)=self.wallpaper{c.backdrop(img)}
+        self.effects.draw_falling(c,&self.weather,w,h);
         if self.prefs.hide_desktop_icons{return}
         let spots=desktop_pos(&self.desktop,&self.prefs,w,h);
         for (i,it) in self.desktop.iter().enumerate(){
@@ -357,6 +359,7 @@ impl App{
             if self.selected.contains(&i)||self.selection==Some(i){c.round(b,6,0x4077bd)}
             let size=if self.prefs.large_desktop_icons{58}else if self.prefs.small{32}else{40};
             self.cache.draw(c,r(b.x,b.y+5,b.w,size+10),size,&it.icon,&it.name);
+            self.effects.deposit(c,&self.weather,b,size,i);
             c.center(r(b.x+2,b.y+size+14,b.w-4,30),&it.name,12,400,WHITE);
         }
         if let Some((x0,y0,x1,y1))=self.drag {
@@ -689,6 +692,11 @@ unsafe fn desktop_context(a:&mut App,h:HWND,x:i32,y:i32){
         AppendMenuW(widgets,MF_STRING|if a.widget.mode==2{MF_CHECKED}else{0},42,wide("Hava durumu").as_ptr());
         if a.widget.mode!=0{AppendMenuW(widgets,MF_STRING,43,wide("Widget'ı kapat").as_ptr());}
         AppendMenuW(menu,MF_POPUP,widgets as usize,wide("Masaüstü widget'ı").as_ptr());
+        let effects=CreatePopupMenu();
+        for (id,label) in [(0,"Kapalı"),(1,"Hava durumuna göre"),(2,"Kar"),(3,"Yaprak"),(4,"Yağmur")]{
+            AppendMenuW(effects,MF_STRING|if a.effects.mode==id{MF_CHECKED}else{0},50+id as usize,wide(label).as_ptr());
+        }
+        AppendMenuW(menu,MF_POPUP,effects as usize,wide("Masaüstü hava efektleri").as_ptr());
     }else{
         DestroyMenu(view);DestroyMenu(sort);DestroyMenu(new);
         AppendMenuW(menu,MF_STRING,1,wide("Aç").as_ptr());
@@ -708,6 +716,7 @@ unsafe fn desktop_context(a:&mut App,h:HWND,x:i32,y:i32){
         7=>{if let Some(old)=a.undo_desktop.take(){a.prefs.desk=old;a.prefs.save();}},
         8=>{shell_open("ms-settings:personalization-background","","");},
         9=>{let mut command=std::process::Command::new(terminal());command.current_dir(desktop_dir());if terminal().to_ascii_lowercase().ends_with("wt.exe"){command.arg("-d").arg(desktop_dir());}let _=command.spawn();},
+        50..=54=>{a.effects.set((cmd-50) as u8);},
         41|42=>{show_desktop_widget(a,if cmd==41{1}else{2});},
         43=>{show_desktop_widget(a,0);},
         11..=13=>{a.prefs.small=cmd==13;a.prefs.large_desktop_icons=cmd==11;a.prefs.desk.clear();a.prefs.save();},
@@ -882,6 +891,17 @@ unsafe extern "system" fn wnd(h:HWND,m:u32,w:WPARAM,l:LPARAM)->LRESULT{
                         if last.elapsed()>=Duration::from_millis(80){InvalidateRect(a.widget.hwnd as HWND,null(),0);*last=Instant::now();}
                     }
                     if !a.bar_hidden{hover_preview(&mut a);}}}
+                if let Some(app)=APP.get(){if let Ok(a)=app.try_lock(){
+                    if a.desk!=0&&a.effects.current(&a.weather)!=effects::Effect::None{
+                        static LAST_EFFECT:OnceLock<Mutex<Instant>>=OnceLock::new();
+                        let mut last=LAST_EFFECT.get_or_init(||Mutex::new(Instant::now())).lock().unwrap();
+                        if last.elapsed()>=Duration::from_millis(200){
+                            let fg=GetForegroundWindow();
+                            if fg==a.desk as HWND||fg==a.bar as HWND||fg.is_null(){InvalidateRect(a.desk as HWND,null(),0);}
+                            *last=Instant::now();
+                        }
+                    }
+                }}
                 let down=GetAsyncKeyState(VK_LBUTTON as i32)<0;
                 let right=GetAsyncKeyState(VK_RBUTTON as i32)<0;
                 static RIGHT_DOWN:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
