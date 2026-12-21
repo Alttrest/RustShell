@@ -5,16 +5,33 @@ pub enum Effect{None,Snow,Leaves,Rain}
 #[derive(serde::Serialize,serde::Deserialize)]
 pub struct Effects{
     pub mode:u8,
+    #[serde(default="default_speed")] pub speed:u8,
+    #[serde(default="default_density")] pub density:u8,
+    #[serde(skip)] motion_offset:f32,
     #[serde(skip,default="Instant::now")] start:Instant,
 }
+fn default_speed()->u8{40}
+fn default_density()->u8{25}
 impl Default for Effects{
-    fn default()->Self{Self{mode:1,start:Instant::now()}}
+    fn default()->Self{Self{mode:1,speed:default_speed(),density:default_density(),motion_offset:0.0,start:Instant::now()}}
 }
 impl Effects{
     fn path()->PathBuf{platform::local().join("RustShell/desktop-effects.json")}
     pub fn load()->Self{std::fs::read(Self::path()).ok().and_then(|v|serde_json::from_slice(&v).ok()).unwrap_or_default()}
     pub fn set(&mut self,mode:u8){
-        self.mode=mode.min(4);self.start=Instant::now();
+        self.mode=mode.min(4);self.start=Instant::now();self.motion_offset=0.0;
+        let path=Self::path();if let Some(p)=path.parent(){let _=std::fs::create_dir_all(p);}
+        if let Ok(v)=serde_json::to_vec(self){let _=std::fs::write(path,v);}
+    }
+    fn speed_factor(&self)->f32{0.15+self.speed as f32*0.01}
+    pub fn adjust(&mut self,speed:Option<u8>,density:Option<u8>){
+        let elapsed=self.start.elapsed().as_secs_f32();
+        let phase=elapsed*self.speed_factor()+self.motion_offset;
+        if let Some(v)=speed{self.speed=v.min(100);}
+        self.motion_offset=phase-elapsed*self.speed_factor();
+        if let Some(v)=density{self.density=v.min(100);}
+    }
+    pub fn save(&self){
         let path=Self::path();if let Some(p)=path.parent(){let _=std::fs::create_dir_all(p);}
         if let Ok(v)=serde_json::to_vec(self){let _=std::fs::write(path,v);}
     }
@@ -27,8 +44,8 @@ impl Effects{
     pub fn draw_falling(&self,c:&mut Surface,weather:&weather::Weather,w:i32,h:i32){
         let effect=self.current(weather);
         if effect==Effect::None||w<40||h<40{return}
-        let t=self.start.elapsed().as_secs_f32();
-        for i in 0..90u32{
+        let t=self.start.elapsed().as_secs_f32()*self.speed_factor()+self.motion_offset;
+        for i in 0..(90*self.density as u32/100){
             let seed=i.wrapping_mul(2654435761).wrapping_add(19);
             let depth=(i%3) as f32;
             let sx=(seed%10007) as f32/10007.0*w as f32;

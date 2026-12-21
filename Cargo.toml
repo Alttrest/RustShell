@@ -1,6 +1,6 @@
 [package]
 name = "rust-shell"
-version = "7.3.3"
+version = "7.3.4"
 license = "MIT"
 edition = "2021"
 
