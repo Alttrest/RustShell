@@ -48,7 +48,7 @@ This live demo shows the internet status icon in the Windows taskbar. Select it 
 
 <p><img src="docs/install.svg" alt="Download, select region, and install" width="900"></p>
 
-1. Download `RustShell-Setup-7.1.1.exe` from GitHub Releases.
+1. Download `RustShell-Setup-7.1.3.exe` from GitHub Releases.
 2. Open it and choose an installation folder and optional weather city.
 3. Select **Install and open**.
 
@@ -88,7 +88,7 @@ The installer and SHA-256 checksum are written to `dist/`. The installer embeds 
 
 An optional Windows release workflow is provided in `tools/release-workflow.yml`. To enable it, copy it to `.github/workflows/release.yml` with GitHub workflow permission. The workflow builds and uploads the installer when a version tag is pushed.
 
-You can also publish manually after running the build script with `gh release create v7.1.1 dist/RustShell-Setup-7.1.1.exe dist/SHA256SUMS.txt`. Update version strings and installer filenames for each release.
+You can also publish manually after running the build script with `gh release create v7.1.3 dist/RustShell-Setup-7.1.3.exe dist/SHA256SUMS.txt`. Update version strings and installer filenames for each release.
 
 ## License
 

@@ -12,7 +12,13 @@ pub fn local()->PathBuf{PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or
 pub fn roaming()->PathBuf{PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default())}
 pub fn windows()->PathBuf{PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(||"C:\\Windows".into()))}
 pub fn system(file:&str)->String{windows().join("System32").join(file).to_string_lossy().into_owned()}
-pub fn arke()->String{local().join(r"Programs\Arke\arke.exe").to_string_lossy().into_owned()}
+pub fn arke()->String{
+    let bundled=std::env::current_exe().ok().and_then(|p|p.parent().map(|d|d.join(r"RustFiles\rustfiles.exe")));
+    bundled.filter(|p|p.is_file()).unwrap_or_else(||local().join(r"Programs\RustFiles\rustfiles.exe")).to_string_lossy().into_owned()
+}
+pub fn use_arke()->bool{
+    fs::read_to_string(local().join(r"RustShell\file-manager.txt")).is_ok_and(|v|v.trim()=="rustfiles")
+}
 pub fn terminal()->String{
     let wt=local().join(r"Microsoft\WindowsApps\wt.exe");
     if wt.is_file() {wt.to_string_lossy().into_owned()}else{system("cmd.exe")}
@@ -28,6 +34,7 @@ pub fn settings_file()->PathBuf{local().join("RustShell").join("layout.json")}
 #[derive(Clone,Default,Serialize,Deserialize)]
 #[serde(default)]
 pub struct Preferences{
+    pub hide_desktop_icons:bool,pub desktop_sort:u8,pub large_desktop_icons:bool,
     pub desk:HashMap<String,(i32,i32)>,pub pins:Vec<(String,String)>,pub hide:bool,pub small:bool,
     pub align_left:bool,pub show_ext:bool,pub background:String,pub initialized:bool,
 }
@@ -36,7 +43,8 @@ impl Preferences{
         let mut prefs:Self=fs::read(settings_file()).ok().and_then(|v|serde_json::from_slice(&v).ok()).unwrap_or_default();
         if !prefs.initialized{
             prefs.initialized=true;
-            prefs.pins.push(("Arke".into(),arke()));
+            if use_arke(){prefs.pins.push(("RustFiles".into(),arke()));}
+            else{prefs.pins.push(("Dosya Gezgini".into(),system("explorer.exe")));}
             prefs.pins.push(("Terminal".into(),terminal()));
             let folder=roaming().join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
             for de in fs::read_dir(folder).into_iter().flatten().flatten(){
@@ -102,7 +110,43 @@ pub fn desktop_pos(items:&[Item],prefs:&Preferences,w:i32,h:i32)->Vec<R>{
         r(6+slot/rows*cw,5+slot%rows*ch,cw-2,ch-2)
     }).collect()
 }
-pub fn cell(p:&Preferences)->(i32,i32){if p.small{(82,78)}else{(98,96)}}
+pub fn move_desktop(items:&[Item],prefs:&mut Preferences,selected:&[usize],dx:i32,dy:i32,w:i32,h:i32){
+    let (cw,ch)=cell(prefs);
+    let cols=((w-8)/cw).max(1);let rows=((h-BAR-8)/ch).max(1);
+    let positions=desktop_pos(items,prefs,w,h);
+    let mut used=std::collections::HashSet::new();
+    let mut moving=Vec::new();
+    for (i,b) in positions.iter().enumerate(){
+        if b.x<0{continue}
+        let pos=(((b.x-6)/cw).clamp(0,cols-1),((b.y-5)/ch).clamp(0,rows-1));
+        if selected.contains(&i){moving.push((i,pos));}else{used.insert(pos);prefs.desk.insert(items[i].target.clone(),pos);}
+    }
+    let mut sx=dx;let mut sy=dy;
+    for (_, (x,y)) in &moving{sx=sx.clamp(-*x,cols-1-*x);sy=sy.clamp(-*y,rows-1-*y);}
+    for (i,(x,y)) in moving{
+        let desired=(x+sx,y+sy);
+        let mut dest=desired;
+        if used.contains(&dest){
+            let mut best=None;
+            for cx in 0..cols{for cy in 0..rows{
+                if !used.contains(&(cx,cy)){let distance=(cx-desired.0).abs()+(cy-desired.1).abs();
+                    if best.is_none_or(|(d,_)|distance<d){best=Some((distance,(cx,cy)));}}
+            }}
+            let Some((_,free))=best else{continue};dest=free;
+        }
+        used.insert(dest);prefs.desk.insert(items[i].target.clone(),dest);
+    }
+    prefs.save();
+}
+pub fn sort_desktop(items:&mut [Item],mode:u8){
+    items.sort_by_key(|it|{
+        let meta=fs::metadata(&it.target).ok();
+        let size=meta.as_ref().map_or(0,|m|m.len());
+        let modified=meta.and_then(|m|m.modified().ok()).and_then(|t|t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0,|d|d.as_secs());
+        (!it.folder,match mode{1=>size,2=>u64::MAX-modified,_=>0},fold(&it.name))
+    });
+}
+pub fn cell(p:&Preferences)->(i32,i32){if p.large_desktop_icons{(116,116)}else if p.small{(82,78)}else{(98,96)}}
 pub fn wallpaper(w:i32,h:i32,custom:&str)->Option<Pixels>{
     let mut file=[0;32768];
     unsafe{SystemParametersInfoW(SPI_GETDESKWALLPAPER,file.len() as u32,file.as_mut_ptr() as _,0);}
@@ -119,7 +163,7 @@ pub fn wallpaper(w:i32,h:i32,custom:&str)->Option<Pixels>{
 }
 pub fn quick_items()->Vec<Item>{
     vec![
-        Item::new("Arke",arke()),Item::new("Terminal",terminal()),Item::new("Ayarlar","ms-settings:"),
+        Item::new("RustFiles",arke()),Item::new("Terminal",terminal()),Item::new("Ayarlar","ms-settings:"),
         Item::new("Görev Yöneticisi",system("Taskmgr.exe")),Item::new("Not Defteri",system("notepad.exe")),Item::new("Hesap Makinesi",system("calc.exe")),
         Item::dir("Masaüstü",desktop_dir()),Item::dir("İndirilenler",known(&FOLDERID_Downloads)),Item::dir("Belgeler",known(&FOLDERID_Documents)),Item::dir("Resimler",known(&FOLDERID_Pictures)),Item::dir("Müzik",known(&FOLDERID_Music)),Item::dir("Videolar",known(&FOLDERID_Videos))
     ]
@@ -178,6 +222,7 @@ pub fn results(query:&str,apps:&[Item],desktop:&[Item],quick:&[Item])->Vec<Item>
     found.sort_by(|a,b|(&a.0,&a.1).cmp(&(&b.0,&b.1)));found.into_iter().map(|v|v.2).collect()
 }
 pub fn arke_folder(path:&str)->bool{
+    if !use_arke(){return shell_open(&system("explorer.exe"),path,"")}
     let mut cmd=Command::new(arke());if !path.is_empty(){cmd.arg(path);}
     cmd.spawn().is_ok()
 }
@@ -189,7 +234,7 @@ pub fn shell_open(path:&str,args:&str,verb:&str)->bool{
 pub fn launch(item:&Item)->bool{
     let target=&item.target;
     if item.folder||Path::new(target).is_dir(){return arke_folder(target)}
-    if target.eq_ignore_ascii_case(&arke()){return arke_folder("")}
+    if target.eq_ignore_ascii_case(&arke()){return Command::new(arke()).spawn().is_ok()}
     if target.eq_ignore_ascii_case("explorer.exe")||target.eq_ignore_ascii_case(&windows().join("explorer.exe").to_string_lossy()){return arke_folder("")}
     if let Some(id)=target.strip_prefix(r"shell:AppsFolder\"){
         if id.contains('!'){unsafe{

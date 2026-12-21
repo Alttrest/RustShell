@@ -1,0 +1,29 @@
+{
+  "assets": [
+    {
+      "name": "rustfiles.exe",
+      "sha256": "003250897b0d271a6c72333d8944e4607be6ffaf59f6bf5137e5151fa5d8df25"
+    },
+    {
+      "name": "RustFiles-source.zip",
+      "sha256": "95accbfd39f75289824167e8c07bae19f0fff6d6722cabbbc947ff9ebd6453a2"
+    },
+    {
+      "name": "LICENSE",
+      "sha256": "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0"
+    },
+    {
+      "name": "NOTICE",
+      "sha256": "9235af21aaf4b9950cd2f5badd971ffa992e2ddf5200a71343ef8b645dd576a7"
+    },
+    {
+      "name": "THIRD_PARTY_LICENSES.md",
+      "sha256": "7c476a4b11ce6cf82dd21db5fb1ff1e3ec2ac0bc11a155ebd060ad946aacabf1"
+    },
+    {
+      "name": "THIRD_PARTY_NOTICES.md",
+      "sha256": "27842577d8bc6199a756a218683e709c70d3745de66b5723424a83c082127bd1"
+    }
+  ],
+  "base": "https://github.com/Alttrest/RustFiles/releases/download/v0.14.1-rustfiles.4"
+}

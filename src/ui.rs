@@ -8,6 +8,8 @@ pub fn tr(s:&str)->Cow<'_,str>{
     let translated=match s{
         "Ara"=>"Search","Arke ile aç"=>"Open with Arke","Ayarlar"=>"Settings","Sonuçlar"=>"Results",
         "İnternet bağlı"=>"Internet connected","İnternet bağlantısı yok"=>"No internet connection",
+        "Ağ bağlantısı"=>"Network connection","Mobil ağ"=>"Mobile network","Diğer"=>"Other",
+        "Sınırlı erişim"=>"Limited access","Yalnızca yerel ağ"=>"Local network only",
         "Ağ ayarları"=>"Network settings","Wi-Fi ayarları"=>"Wi-Fi settings",
         "Alt çubuk"=>"Taskbar","Alt çubuk görünümünü seç"=>"Choose a taskbar appearance",
         "Genel"=>"General","Yazılım güncelleme"=>"Software update","Alt+Tab"=>"Alt+Tab",
@@ -17,6 +19,8 @@ pub fn tr(s:&str)->Cow<'_,str>{
         "Windows (mevcut)"=>"Windows (current)","Windows Update'i aç"=>"Open Windows Update",
         "Windows güncellemelerini denetle ve yükleme seçeneklerini yönet."=>"Check for Windows updates and manage installation options.",
         "Denetleme ve yükleme Windows Ayarları üzerinden yapılır."=>"Checking and installation take place in Windows Settings.",
+        "Bilgisayarı kapat"=>"Shut down","Yeniden başlat"=>"Restart","Güç"=>"Power",
+        "Bilgisayar kapatılsın mı? Açık çalışmalarınızı kaydedin."=>"Shut down the PC? Save your open work.","Bilgisayar yeniden başlatılsın mı? Açık çalışmalarınızı kaydedin."=>"Restart the PC? Save your open work.",
         "Başlat"=>"Start","Başlangıç"=>"Startup","Başlangıç uygulamaları"=>"Startup apps",
         "İşlemler"=>"Processes","Performans"=>"Performance","Ayrıntılar"=>"Details","Hizmetler"=>"Services",
         "Windows hizmetleri"=>"Windows services","Ad"=>"Name","Bellek"=>"Memory","G/Ç"=>"I/O","Ağ"=>"Network",

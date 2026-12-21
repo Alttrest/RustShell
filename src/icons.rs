@@ -173,7 +173,20 @@ pub fn read(src:&Source)->Option<(Pixels,&'static str)>{unsafe{
             let p=from_icon(info.hIcon);DestroyIcon(info.hIcon);
             if let Some(v)=p{return Some((v,"SHGetFileInfo"))}
         }
-    }None
+    }
+    // Shell-provided type icons also work for missing shortcuts and inaccessible files.
+    let folder=std::path::Path::new(path).is_dir();
+    let fallback=if folder{"folder".to_string()}else{
+        let ext=std::path::Path::new(path).extension().unwrap_or_default().to_string_lossy();
+        if ext.is_empty()||ext.eq_ignore_ascii_case("lnk"){"file.exe".into()}else{format!("file.{ext}")}
+    };
+    let mut info:SHFILEINFOW=zeroed();
+    if SHGetFileInfoW(wide(&fallback).as_ptr(),if folder{0x10}else{0x80},&mut info,
+        size_of::<SHFILEINFOW>() as u32,SHGFI_ICON|SHGFI_LARGEICON|SHGFI_USEFILEATTRIBUTES)!=0&&!info.hIcon.is_null(){
+        let p=from_icon(info.hIcon);DestroyIcon(info.hIcon);
+        if let Some(v)=p{return Some((v,"Shell type"))}
+    }
+    None
 }}
 struct Ready {key:String,pixels:Option<(Pixels,&'static str)>}
 pub struct Cache{
@@ -231,11 +244,8 @@ impl Cache{
             c.bitmap(area,p);return
         }
         let b=area.center(size);
-        let cols=[0x1464bc,0x6254aa,0x16655d,0x994869,0x305485,0x2367a4];
-        let hash=key.bytes().fold(0usize,|a,b|a.wrapping_mul(31).wrapping_add(b as usize));
-        c.round(b,(size/4).max(3),cols[hash%cols.len()]);
-        let ch=label.chars().find(|ch|ch.is_alphanumeric()).unwrap_or('·').to_uppercase().to_string();
-        c.center(b,&ch,(size*3/5).max(10),600,WHITE);
+        let folder=std::path::Path::new(&src.path).is_dir();
+        c.glyph(b,if folder{"\u{e8b7}"}else{"\u{e71d}"},size*4/5,if folder{0xe7a735}else{BLUE});
     }
     pub fn trim(&mut self,active:&HashSet<String>){
         if self.originals.len()>330{

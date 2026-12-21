@@ -4,6 +4,7 @@ use windows_sys::Win32::{Foundation::*, Graphics::{Gdi::*, Dwm::*}, System::{Lib
 mod audio;
 mod ui;
 mod network;
+mod workarea;
 mod processes;
 mod manager_view;
 mod snipping;
@@ -14,6 +15,7 @@ mod switcher;
 mod thumbnail;
 mod calendar;
 mod weather;
+mod widget;
 mod settings_view;
 mod glass;
 mod media;
@@ -70,7 +72,8 @@ pub struct Com(bool);
 impl Com{pub fn init()->Self{Self(unsafe{CoInitializeEx(null(),COINIT_APARTMENTTHREADED as u32)>=0})}}
 impl Drop for Com{fn drop(&mut self){if self.0{unsafe{CoUninitialize()}}}}
 struct App {
-    settings:settings_view::Settings, weather:weather::Weather, calendar:calendar::Calendar,
+    fullscreen_fit:Option<workarea::Fit>,
+    settings:settings_view::Settings, weather:weather::Weather, widget:widget::Widget, calendar:calendar::Calendar,
     switch_state:switcher::Switcher,
     capture_panel:isize, capture_delay:u64, record_duration:u64, capture_due:Option<(Instant,bool)>, preview_group:Vec<isize>, preview_thumbs:Vec<isize>, preview_cell:i32,
     metrics:metrics::Metrics, process_query:String, notice:isize, notice_time:Instant, notice_path:Option<PathBuf>, notice_thumb:Option<Pixels>,
@@ -79,17 +82,24 @@ struct App {
     cache:icons::Cache, catalog:Vec<Item>, prefs:Preferences, tasks:Vec<tasks::Task>, pins:Vec<Item>,
     desktop:Vec<Item>, wallpaper:Option<Pixels>, sound:audio::Audio, sessions:Vec<audio::Session>, media:media::Track,
     bar:isize, bar_hidden:bool, bar_shape:(bool,i32,i32), dock_progress:f32,dock_activity:Instant,dock_dirty:bool,dock_hover:Option<usize>,desk:isize, menu:isize, popup:isize, recent:Vec<isize>, preview:isize, thumb:isize, preview_task:isize, hover_task:isize, hover_since:Instant, selection:Option<usize>, selected:Vec<usize>, drag:Option<(i32,i32,i32,i32)>,
-    search:String, search_window:isize,saved:Vec<(isize,u32)>, last:Instant,
+    search:String, menu_focus:Option<usize>, drag_item:Option<usize>, undo_desktop:Option<std::collections::HashMap<String,(i32,i32)>>, search_window:isize,saved:Vec<(isize,u32)>, last:Instant,
 }
 impl App{
     fn new()->Self{
-        let prefs=Preferences::load();
+        let mut prefs=Preferences::load();
+        for (name,target) in &mut prefs.pins{
+            if matches!(fold(name).as_str(),"arke"|"rustfiles"|"file explorer"|"dosya gezgini"){
+                if use_arke(){*name="RustFiles".into();*target=arke();}
+                else{*name="Dosya Gezgini".into();*target=system("explorer.exe");}
+            }
+        }
         let catalog=app_catalog();
+        let mut desktop=read_desktop(prefs.show_ext);sort_desktop(&mut desktop,prefs.desktop_sort);
         let mut pins:Vec<Item>=prefs.pins.iter().map(|(n,p)|Item::new(n,p.clone())).collect();
         if !pins.iter().any(|p|fold(&p.name).starts_with("firefox")){if let Some(firefox)=catalog.iter().find(|p|fold(&p.name)=="firefox"){pins.push(firefox.clone());}}
         let (w,h)=screen();
-        Self{settings:settings_view::Settings::new(),weather:weather::Weather::new(),calendar:calendar::Calendar::new(),switch_state:switcher::Switcher::new(),capture_panel:0,capture_delay:0,record_duration:0,capture_due:None,preview_group:Vec::new(),preview_thumbs:Vec::new(),preview_cell:196,metrics:metrics::Metrics::default(),process_query:String::new(),notice:0,notice_time:Instant::now(),notice_path:None,notice_thumb:None,snip:0,snip_image:None,snip_drag:None,manager_view:Default::default(),manager:0,process_all:Vec::new(),processes:Vec::new(),process_last:Instant::now(),cache:icons::Cache::new(),catalog,desktop:read_desktop(prefs.show_ext),wallpaper:wallpaper(px(w),px(h),&prefs.background),
-            prefs,tasks:tasks::scan(&[]),pins,sound:audio::read(),sessions:audio::sessions(),media:media::Track::default(),bar:0,bar_hidden:false,bar_shape:(false,0,0),dock_progress:1.0,dock_activity:Instant::now(),dock_dirty:true,dock_hover:None,desk:0,menu:0,popup:0,recent:Vec::new(),preview:0,thumb:0,preview_task:0,hover_task:0,hover_since:Instant::now(),selection:None,selected:Vec::new(),drag:None,search:String::new(),search_window:0,saved:Vec::new(),last:Instant::now()}
+        Self{fullscreen_fit:None,settings:settings_view::Settings::new(),weather:weather::Weather::new(),widget:widget::Widget::load(),calendar:calendar::Calendar::new(),switch_state:switcher::Switcher::new(),capture_panel:0,capture_delay:0,record_duration:0,capture_due:None,preview_group:Vec::new(),preview_thumbs:Vec::new(),preview_cell:196,metrics:metrics::Metrics::default(),process_query:String::new(),notice:0,notice_time:Instant::now(),notice_path:None,notice_thumb:None,snip:0,snip_image:None,snip_drag:None,manager_view:Default::default(),manager:0,process_all:Vec::new(),processes:Vec::new(),process_last:Instant::now(),cache:icons::Cache::new(),catalog,desktop,wallpaper:wallpaper(px(w),px(h),&prefs.background),
+            prefs,tasks:tasks::scan(&[]),pins,sound:audio::read(),sessions:audio::sessions(),media:media::Track::default(),bar:0,bar_hidden:false,bar_shape:(false,0,0),dock_progress:1.0,dock_activity:Instant::now(),dock_dirty:true,dock_hover:None,desk:0,menu:0,popup:0,recent:Vec::new(),preview:0,thumb:0,preview_task:0,hover_task:0,hover_since:Instant::now(),selection:None,selected:Vec::new(),drag:None,search:String::new(),menu_focus:None,drag_item:None,undo_desktop:None,search_window:0,saved:Vec::new(),last:Instant::now()}
     }
     fn slots(&self)->Vec<tasks::Slot>{
         let slots=tasks::slots(&self.pins,&self.tasks);
@@ -164,26 +174,31 @@ impl App{
         let mut c=Surface::new(px(w),px(h)).unwrap();
         match kind{
             1=>self.paint_desktop(&mut c,w,h),
+            15=>self.widget.draw(&mut c,&self.weather,w,h),
             2=>self.paint_menu(&mut c,w,h),
             3=>self.paint_volume(&mut c,w,h),
             7=>{if let Some(ref img)=self.snip_image{snipping::draw(&mut c,img,self.snip_drag);}},
             9=>{
-                c.fill(r(0,0,w,h),0x252a36);
+                c.fill(r(0,0,w,h),0xf1f4f9);
+                c.glyph(r(14,3,28,32),"\u{e722}",17,BLUE);
+                c.text(r(46,3,w-95,32),"Ekran Alıntısı",15,600,INK);
+                c.glyph(r(w-38,3,28,32),"\u{e8bb}",14,INK);
+                c.fill(r(12,37,w-24,1),0xd3dae5);
                 if let Some((due,_))=self.capture_due{
                     let secs=due.saturating_duration_since(Instant::now()).as_secs_f64().ceil() as u64;
-                    c.center(r(12,8,w-24,70),&format!("Çekim başlıyor · {secs} sn   × İptal"),21,600,WHITE);
+                    c.center(r(12,42,w-24,66),&format!("Çekim başlıyor · {secs} sn   × İptal"),19,600,INK);
                 }else if recording::active(){
-                    c.round(r(14,17,130,52),12,0xb52c37);
-                    c.center(r(14,17,130,52),"■ Kaydı durdur",15,600,WHITE);
-                    c.text(r(158,17,w-180,52),"Ekran kaydı sürüyor",16,600,WHITE);
+                    c.round(r(14,47,130,52),12,0xb52c37);
+                    c.center(r(14,47,130,52),"■ Kaydı durdur",15,600,WHITE);
+                    c.text(r(158,47,w-180,52),"Ekran kaydı sürüyor",16,600,INK);
                 }else{
                     for (i,(glyph,label)) in [("\u{e722}","Görüntü"),("\u{e714}","Video"),("\u{e823}","Süre"),("\u{e916}","Geri sayım")].iter().enumerate(){
                         let x=12+i as i32*134;
-                        c.round(r(x,12,128,58),25,0x383e4d);
-                        c.glyph(r(x+8,19,28,38),glyph,19,WHITE);
+                        c.round(r(x,47,128,62),12,if i==0{0xd6e8ff}else{WHITE});
+                        c.glyph(r(x+8,57,28,38),glyph,19,BLUE);
                         let text=match i{2=>if self.record_duration==0{"Süre · ∞".to_string()}else{format!("Süre · {}s",self.record_duration)},
                             3=>if self.capture_delay==0{"Geri sayım".to_string()}else{format!("Geri · {}s",self.capture_delay)},_=>label.to_string()};
-                        c.text(r(x+39,17,86,47),&text,12,600,WHITE);
+                        c.text(r(x+39,55,86,47),&text,12,600,INK);
                     }
                 }
             },
@@ -233,7 +248,7 @@ impl App{
                 c.fill(r(0,0,w,h),0xe2ded5);
                 c.round(r(14,14,w-28,50),23,WHITE);
                 c.glyph(r(26,20,34,38),"\u{e721}",22,0x111111);
-                c.text(r(70,18,w-100,42),if self.search.is_empty(){"Uygulama ve dosya ara"}else{&self.search},17,400,if self.search.is_empty(){SUB}else{INK});
+                c.input(r(70,18,w-100,42),&self.search,"Uygulama ve dosya ara",17,true);
                 if !self.search.is_empty(){
                     let list=platform::results(&self.search,&self.catalog,&self.desktop,&quick_items());
                     for (i,it) in list.iter().take(6).enumerate(){
@@ -335,14 +350,25 @@ impl App{
     fn paint_desktop(&mut self,c:&mut Surface,w:i32,h:i32){
         c.fill(r(0,0,w,h),0x253956);
         if let Some(ref img)=self.wallpaper{c.backdrop(img)}
+        if self.prefs.hide_desktop_icons{return}
         let spots=desktop_pos(&self.desktop,&self.prefs,w,h);
         for (i,it) in self.desktop.iter().enumerate(){
             let b=spots[i];if b.x<0{continue}
             if self.selected.contains(&i)||self.selection==Some(i){c.round(b,6,0x4077bd)}
-            self.cache.draw(c,r(b.x,b.y+5,b.w,50),40,&it.icon,&it.name);
-            c.center(r(b.x+2,b.y+54,b.w-4,30),&it.name,12,400,WHITE);
+            let size=if self.prefs.large_desktop_icons{58}else if self.prefs.small{32}else{40};
+            self.cache.draw(c,r(b.x,b.y+5,b.w,size+10),size,&it.icon,&it.name);
+            c.center(r(b.x+2,b.y+size+14,b.w-4,30),&it.name,12,400,WHITE);
         }
         if let Some((x0,y0,x1,y1))=self.drag {
+            if self.drag_item.is_some() && ((x1-x0).abs()>5||(y1-y0).abs()>5){
+                for &i in &self.selected{if let (Some(b),Some(it))=(spots.get(i),self.desktop.get(i)){
+                    let ghost=r(b.x+x1-x0,b.y+y1-y0,b.w,b.h);
+                    c.round(ghost,6,0x4077bd);
+                    self.cache.draw(c,r(ghost.x,ghost.y+5,ghost.w,50),40,&it.icon,&it.name);
+                    c.center(r(ghost.x+2,ghost.y+54,ghost.w-4,30),&it.name,12,400,WHITE);
+                }}
+                return
+            }
             let b=r(x0.min(x1),y0.min(y1),(x1-x0).abs(),(y1-y0).abs());
             let rr=b.raw(); let sw=c.w; let sh=c.h;
             let data=c.bytes();
@@ -362,7 +388,7 @@ impl App{
         c.round(r(w-52,16,34,34),17,WHITE);c.glyph(r(w-52,16,34,34),"",17,INK);
         c.round(r(22,58,w-44,40),20,WHITE);
         c.glyph(r(32,62,28,32),"\u{e721}",18,SUB);
-        c.text(r(65,60,w-100,36),if self.search.is_empty(){"Uygulama ara"}else{&self.search},14,400,INK);
+        c.input(r(65,60,w-100,36),&self.search,"Uygulama ara",14,self.menu_focus.is_none_or(|i|i==0));
         if self.search.is_empty(){
             c.text(r(28,112,300,30),"Sabitlenenler",15,600,INK);
             let pinned=self.pins.iter().take(12).cloned().collect::<Vec<_>>();
@@ -391,32 +417,92 @@ impl App{
                 c.text(r(78,b.y+4,w-100,36),&it.name,14,400,INK);
             }
         }
+        c.fill(r(22,580,w-44,1),0xd1d7e3);
+        c.round(r(w-96,594,76,36),10,WHITE);
+        c.glyph(r(w-90,598,28,28),"\u{e7e8}",16,INK);
+        c.text(r(w-60,600,38,24),"Güç",12,500,INK);
+        if let Some(i)=self.menu_focus{
+            if let Some(b)=self.menu_focus_rect(i,w){
+                c.round(b,18,0x4385ef);
+                let inner=r(b.x+3,b.y+3,b.w-6,b.h-6);
+                c.round(inner,16,WHITE);
+                // Repaint the focused contents above the highlight in a separate overlay.
+                if i==0{c.glyph(r(32,62,28,32),"\u{e721}",18,SUB);c.input(r(65,60,w-100,36),&self.search,"Uygulama ara",14,true);}
+                else if i==1{c.glyph(r(w-52,16,34,34),"",17,INK);}
+                else if self.search.is_empty(){
+                    let n=self.pins.len().min(12);
+                    if i<2+n{let it=&self.pins[i-2];let x=22+((i-2)%5) as i32*114;let y=150+((i-2)/5) as i32*100;
+                        self.cache.draw(c,r(x+27,y+7,46,45),38,&it.icon,&it.name);c.center(r(x+6,y+55,94,22),&it.name,11,400,INK);
+                    }else if i==2+n+3{c.glyph(r(b.x+6,b.y+4,28,28),"\u{e7e8}",16,INK);c.text(r(b.x+36,b.y+6,38,24),"Güç",12,500,INK);}
+                    else if i<2+n+3{let g=["\u{e892}",if self.media.playing{"\u{e769}"}else{"\u{e768}"},"\u{e893}"][i-2-n];c.glyph(b,g,20,INK);}
+                }else if i==self.menu_count()-1{c.glyph(r(b.x+6,b.y+4,28,28),"\u{e7e8}",16,INK);c.text(r(b.x+36,b.y+6,38,24),"Güç",12,500,INK);}
+                else if let Some(it)=platform::results(&self.search,&self.catalog,&self.desktop,&quick_items()).get(i-2){
+                    c.glyph(r(30,b.y+4,38,36),"\u{e8b7}",20,INK);c.text(r(78,b.y+4,w-100,36),&it.name,14,400,INK);
+                }
+            }
+        }
     }    fn paint_volume(&mut self,c:&mut Surface,w:i32,h:i32){
-        c.fill(r(0,0,w,h),0xf1f3f9);
-        c.text(r(24,12,w-48,28),"Ses denetimi",18,600,INK);
-        c.glyph(r(20,52,32,32),self.sound.glyph(),23,INK);
-        c.text(r(58,52,w-128,28),&self.sound.name,13,600,INK);
-        c.text(r(w-52,52,42,25),&format!("{}%",self.sound.level),13,400,INK);
-        c.round(r(24,98,w-48,9),5,0xcad0dc);
-        c.round(r(24,98,((w-48)*self.sound.level/100).max(1),9),5,BLUE);
-        c.round(r(18+(w-48)*self.sound.level/100,92,20,20),10,WHITE);
-        c.text(r(24,126,w-160,24),"Uygulama sesleri",13,600,SUB);
-        c.glyph(r(w-145,122,32,30),"\u{e892}",18,INK);
-        c.glyph(r(w-105,122,32,30),"\u{e768}",18,INK);
-        c.glyph(r(w-65,122,32,30),"\u{e893}",18,INK);
-        if self.sessions.is_empty(){c.text(r(24,158,w-48,25),"Şu anda ses kullanan uygulama yok",12,400,SUB);}
+        c.fill(r(0,0,w,h),0xf3f5fa);
+        c.text(r(24,12,w-80,28),"Hızlı ayarlar",18,600,INK);
+        c.round(r(w-48,10,34,32),10,WHITE);
+        c.glyph(r(w-48,10,34,32),"\u{e713}",17,INK);
+        let net=network::status();
+        c.round(r(18,46,w-36,48),12,if net.level==3{0xd9eaff}else{WHITE});
+        c.glyph(r(24,53,32,34),network::glyph(),20,BLUE);
+        c.text(r(64,49,w-110,20),"Ağ ve internet",12,600,INK);
+        let netlabel=match net.level{3=>if net.name.is_empty(){"İnternet bağlı"}else{&net.name},2=>"Sınırlı erişim",1=>"Yalnızca yerel ağ",_=>"Bağlantı yok"};
+        c.text(r(64,68,w-110,20),netlabel,12,400,SUB);
+        c.glyph(r(w-48,54,24,32),"\u{e76c}",15,INK);
+        c.round(r(18,105,38,38),12,if self.sound.muted{0xdde3ed}else{0xd9eaff});
+        c.glyph(r(20,107,34,34),self.sound.glyph(),21,BLUE);
+        c.text(r(64,104,w-135,20),"Ses çıkışı",11,500,SUB);
+        c.text(r(64,124,w-135,22),if self.sound.available{&self.sound.name}else{"Ses çıkışı bulunamadı"},13,600,INK);
+        c.center(r(w-60,109,44,28),&format!("{}%",self.sound.level),13,600,INK);
+        c.round(r(24,150,w-48,9),5,0xcad0dc);
+        c.round(r(24,150,((w-48)*self.sound.level/100).max(1),9),5,BLUE);
+        c.round(r(16+(w-48)*self.sound.level/100,142,24,24),12,BLUE);
+        c.round(r(20+(w-48)*self.sound.level/100,146,16,16),8,WHITE);
+        c.text(r(24,178,w-160,24),"Uygulama sesleri",13,600,SUB);
+        c.glyph(r(w-145,174,32,30),"\u{e892}",18,INK);
+        c.glyph(r(w-105,174,32,30),"\u{e768}",18,INK);
+        c.glyph(r(w-65,174,32,30),"\u{e893}",18,INK);
+        if self.sessions.is_empty(){c.text(r(24,210,w-48,25),"Şu anda ses kullanan uygulama yok",12,400,SUB);}
         for (i,session) in self.sessions.iter().take(7).enumerate(){
-            let y=157+i as i32*64;
-            c.text(r(24,y,w-100,25),&session.title,13,500,INK);
+            let y=209+i as i32*64;
+            c.round(r(20,y+1,26,25),7,0xdce7f8);
+            if let Some(t)=self.tasks.iter().find(|t|tasks::pid(t.hwnd as HWND)==session.pid){
+                self.cache.draw(c,r(20,y+1,26,25),20,&t.icon,&session.title);
+            }else{c.glyph(r(20,y+1,26,25),"\u{e8d6}",14,BLUE);}
+            c.text(r(53,y,w-125,25),&session.title,13,600,INK);
             c.text(r(w-66,y,50,25),&format!("{}%",session.level),12,400,SUB);
             c.round(r(24,y+34,w-48,8),4,0xcad0dc);
             c.round(r(24,y+34,((w-48)*session.level/100).max(1),8),4,if session.title.to_lowercase().contains("firefox"){0xf36c21}else{BLUE});
-            c.round(r(18+(w-48)*session.level/100,y+28,20,20),10,WHITE);
+            c.round(r(16+(w-48)*session.level/100,y+26,24,24),12,BLUE);
+            c.round(r(20+(w-48)*session.level/100,y+30,16,16),8,WHITE);
         }
+    }
+    fn menu_count(&self)->usize{
+        if self.search.is_empty(){2+self.pins.len().min(12)+4}
+        else{3+platform::results(&self.search,&self.catalog,&self.desktop,&quick_items()).len().min(9)}
+    }
+    fn menu_focus_rect(&self,i:usize,w:i32)->Option<R>{
+        if i==0{return Some(r(22,58,w-44,40))}
+        if i==1{return Some(r(w-52,16,34,34))}
+        if i==self.menu_count()-1{return Some(r(w-96,594,76,36))}
+        let n=if self.search.is_empty(){self.pins.len().min(12)}else{0};
+        if self.search.is_empty(){
+            if i<2+n{return Some(r(22+((i-2)%5) as i32*114,150+((i-2)/5) as i32*100,106,90))}
+            if i<2+n+3{return Some(r(w-160+(i-2-n) as i32*44,516,38,45))}
+        }else if i<self.menu_count(){return Some(r(22,144+(i-2) as i32*48,w-44,44))}
+        None
     }
     fn refresh(&mut self){
         self.update_bar_shape();
-        let full=!self.settings.options.mac_bar&&tasks::fullscreen()&&self.menu==0&&self.popup==0&&!self.switch_state.visible;
+        if !self.settings.options.mac_bar{
+            workarea::update(&mut self.fullscreen_fit,self.bar as HWND,media::foreground_video(&self.media));
+        }else{workarea::restore(&mut self.fullscreen_fit);}
+        let full=!self.settings.options.mac_bar&&tasks::fullscreen()&&media::foreground_video(&self.media)
+            &&self.menu==0&&self.popup==0&&!self.switch_state.visible;
         if full!=self.bar_hidden && self.bar!=0{unsafe{
             ShowWindow(self.bar as HWND,if full{SW_HIDE}else{SW_SHOWNOACTIVATE});
             if full{clear_preview(self);}
@@ -562,6 +648,106 @@ unsafe fn hover_preview(a:&mut App){
     if target!=a.hover_task{a.hover_task=target;a.hover_since=Instant::now();if target==0{clear_preview(a);}return}
     if target!=0&&a.preview_task!=target&&a.hover_since.elapsed()>Duration::from_millis(400){show_preview(a,target,center);}
 }
+unsafe fn show_desktop_widget(a:&mut App,mode:u8){
+    if a.widget.hwnd!=0{DestroyWindow(a.widget.hwnd as HWND);a.widget.hwnd=0;}
+    a.widget.mode=mode;
+    if mode!=0{
+        let (sw,sh)=screen();
+        a.widget.x=a.widget.x.clamp(0,(sw-260).max(0));
+        a.widget.y=a.widget.y.clamp(0,(sh-120).max(0));
+        a.widget.hwnd=create(15,a.widget.x,a.widget.y,260,120,false) as isize;
+        if a.widget.hwnd==0{a.widget.mode=0;}
+    }
+    a.widget.save();
+}
+unsafe fn desktop_context(a:&mut App,h:HWND,x:i32,y:i32){
+    let (sw,sh)=screen();
+    let hit=if a.prefs.hide_desktop_icons{None}else{desktop_pos(&a.desktop,&a.prefs,sw,sh).iter().position(|b|b.has(x,y))};
+    if let Some(i)=hit{if !a.selected.contains(&i){a.selected=vec![i];a.selection=Some(i);}}
+    else{a.selected.clear();a.selection=None;}
+    let menu=CreatePopupMenu();let view=CreatePopupMenu();let sort=CreatePopupMenu();let new=CreatePopupMenu();
+    for (id,label) in [(11,"Büyük simgeler"),(12,"Orta simgeler"),(13,"Küçük simgeler"),(14,"Masaüstü simgelerini göster")]{
+        let checked=match id{11=>a.prefs.large_desktop_icons,12=>!a.prefs.small&&!a.prefs.large_desktop_icons,13=>a.prefs.small,14=>!a.prefs.hide_desktop_icons,_=>false};
+        AppendMenuW(view,MF_STRING|if checked{MF_CHECKED}else{0},id,wide(label).as_ptr());
+    }
+    for (id,label) in [(21,"Ad"),(22,"Boyut"),(23,"Değiştirilme tarihi")]{
+        AppendMenuW(sort,MF_STRING|if a.prefs.desktop_sort as usize==id-21{MF_CHECKED}else{0},id,wide(label).as_ptr());
+    }
+    AppendMenuW(new,MF_STRING,31,wide("Klasör").as_ptr());AppendMenuW(new,MF_STRING,32,wide("Metin belgesi").as_ptr());
+    if hit.is_none(){
+        AppendMenuW(menu,MF_POPUP,view as usize,wide("Görünüm").as_ptr());
+        AppendMenuW(menu,MF_POPUP,sort as usize,wide("Sıralama ölçütü").as_ptr());
+        AppendMenuW(menu,MF_STRING,2,wide("Yenile").as_ptr());
+        if a.undo_desktop.is_some(){AppendMenuW(menu,MF_STRING,7,wide("Taşımayı geri al").as_ptr());}
+        AppendMenuW(menu,MF_POPUP,new as usize,wide("Yeni").as_ptr());
+        AppendMenuW(menu,MF_SEPARATOR,0,null());
+        AppendMenuW(menu,MF_STRING,3,wide("Görüntü ayarları").as_ptr());
+        AppendMenuW(menu,MF_STRING,8,wide("Kişiselleştir").as_ptr());
+        AppendMenuW(menu,MF_STRING,9,wide("Terminalde aç").as_ptr());
+        let widgets=CreatePopupMenu();
+        AppendMenuW(widgets,MF_STRING|if a.widget.mode==1{MF_CHECKED}else{0},41,wide("Kar animasyonu").as_ptr());
+        AppendMenuW(widgets,MF_STRING|if a.widget.mode==2{MF_CHECKED}else{0},42,wide("Hava durumu").as_ptr());
+        if a.widget.mode!=0{AppendMenuW(widgets,MF_STRING,43,wide("Widget'ı kapat").as_ptr());}
+        AppendMenuW(menu,MF_POPUP,widgets as usize,wide("Masaüstü widget'ı").as_ptr());
+    }else{
+        DestroyMenu(view);DestroyMenu(sort);DestroyMenu(new);
+        AppendMenuW(menu,MF_STRING,1,wide("Aç").as_ptr());
+        AppendMenuW(menu,MF_STRING,5,wide("Yolları kopyala").as_ptr());
+        AppendMenuW(menu,MF_STRING,6,wide("Geri dönüşüm kutusuna taşı").as_ptr());
+    }
+    AppendMenuW(menu,MF_SEPARATOR,0,null());AppendMenuW(menu,MF_STRING,4,wide("Tümünü seç").as_ptr());
+    let mut pt:POINT=zeroed();GetCursorPos(&mut pt);SetForegroundWindow(h);
+    let cmd=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,pt.x,pt.y,0,h,null());DestroyMenu(menu);
+    match cmd{
+        1=>{if let Some(&i)=a.selected.first(){launch_item(a.desktop[i].clone());}},
+        2=>{a.desktop=read_desktop(a.prefs.show_ext);sort_desktop(&mut a.desktop,a.prefs.desktop_sort);},
+        3=>{shell_open("ms-settings:display","","");},
+        4=>{a.selected=(0..a.desktop.len()).collect();},
+        5=>{let paths=a.selected.iter().filter_map(|i|a.desktop.get(*i)).map(|v|v.target.clone()).collect::<Vec<_>>().join("\r\n");copy_text(h,&paths);},
+        6=>{let items:Vec<_>=a.selected.iter().filter_map(|i|a.desktop.get(*i).cloned()).collect();recycle(&items);a.desktop=read_desktop(a.prefs.show_ext);a.selected.clear();},
+        7=>{if let Some(old)=a.undo_desktop.take(){a.prefs.desk=old;a.prefs.save();}},
+        8=>{shell_open("ms-settings:personalization-background","","");},
+        9=>{let mut command=std::process::Command::new(terminal());command.current_dir(desktop_dir());if terminal().to_ascii_lowercase().ends_with("wt.exe"){command.arg("-d").arg(desktop_dir());}let _=command.spawn();},
+        41|42=>{show_desktop_widget(a,if cmd==41{1}else{2});},
+        43=>{show_desktop_widget(a,0);},
+        11..=13=>{a.prefs.small=cmd==13;a.prefs.large_desktop_icons=cmd==11;a.prefs.desk.clear();a.prefs.save();},
+        14=>{a.prefs.hide_desktop_icons=!a.prefs.hide_desktop_icons;a.prefs.save();},
+        21..=23=>{a.prefs.desktop_sort=(cmd-21) as u8;a.prefs.desk.clear();sort_desktop(&mut a.desktop,a.prefs.desktop_sort);a.prefs.save();},
+        31|32=>{
+            let root=PathBuf::from(desktop_dir());
+            for n in 0..1000{
+                let base=if cmd==31{"Yeni klasör"}else{"Yeni metin belgesi"};
+                let name=if n==0{base.to_string()}else{format!("{base} ({n})")};
+                let path=root.join(if cmd==32{format!("{name}.txt")}else{name});
+                let result=if cmd==31{std::fs::create_dir(&path)}else{std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map(|_|())};
+                match result{Ok(())=>break,Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>continue,Err(e)=>{message(&e.to_string());break}}
+            }
+            a.desktop=read_desktop(a.prefs.show_ext);
+        },
+        _=>()
+    }
+    InvalidateRect(h,null(),0);
+}
+unsafe fn pin_context(a:&mut App,item:Item,task:Option<isize>,owner:HWND){
+    if item.target.is_empty()||item.target=="rustshell:start"{return}
+    let pinned=a.pins.iter().any(|p|p.target.eq_ignore_ascii_case(&item.target));
+    let mut pt:POINT=zeroed();GetCursorPos(&mut pt);
+    let menu=CreatePopupMenu();
+    AppendMenuW(menu,MF_STRING,1,wide(if pinned{"Sabitlemeyi kaldır"}else{"Görev çubuğuna sabitle"}).as_ptr());
+    if task.is_some(){AppendMenuW(menu,MF_STRING,2,wide("Pencereyi kapat").as_ptr());}
+    AppendMenuW(menu,MF_STRING,3,wide("Yüklü uygulamaları yönet").as_ptr());
+    SetForegroundWindow(owner);
+    let cmd=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,pt.x,pt.y,0,owner,null());
+    DestroyMenu(menu);
+    if cmd==1{
+        if pinned{a.pins.retain(|p|!p.target.eq_ignore_ascii_case(&item.target));}
+        else{a.pins.push(item);}
+        a.prefs.pins=a.pins.iter().map(|p|(p.name.clone(),p.target.clone())).collect();
+        a.prefs.save();a.dock_dirty=true;a.update_bar_shape();
+        for id in [a.bar,a.menu]{if id!=0{InvalidateRect(id as HWND,null(),0);}}
+    }else if cmd==2{if let Some(id)=task{PostMessageW(id as HWND,WM_CLOSE,0,0);}}
+    else if cmd==3{platform::shell_open("ms-settings:appsfeatures","","");}
+}
 unsafe fn task_context(a:&mut App,task:isize){
     clear_preview(a);let mut pt:POINT=zeroed();GetCursorPos(&mut pt);let menu=CreatePopupMenu();
     if a.settings.options.mac_bar{
@@ -623,7 +809,7 @@ unsafe extern "system" fn wnd(h:HWND,m:u32,w:WPARAM,l:LPARAM)->LRESULT{
         m if m==WM_APP+26 && kind==0=>{
             if let Some(app)=APP.get(){if let Ok(mut a)=app.lock(){
                 if a.capture_panel!=0{DestroyWindow(a.capture_panel as HWND);a.capture_panel=0;a.capture_due=None;}
-                else{let (w,_)=screen();a.capture_panel=create(9,(w-558)/2,24,558,82,true) as isize;SetForegroundWindow(a.capture_panel as HWND);}
+                else{let (w,_)=screen();a.capture_panel=create(9,(w-558)/2,24,558,120,true) as isize;SetForegroundWindow(a.capture_panel as HWND);}
             }}0
         },
         m if m==WM_APP+27 && kind==0=>{
@@ -669,7 +855,7 @@ unsafe extern "system" fn wnd(h:HWND,m:u32,w:WPARAM,l:LPARAM)->LRESULT{
         WM_TIMER=>{
             if kind==0&&w==1{switcher::update_game_guard();
                 if network::refresh(){InvalidateRect(h,null(),0);}
-                if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){if a.weather.tick(){InvalidateRect(h,null(),0);}}}
+                if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){if a.weather.tick(){InvalidateRect(h,null(),0);if a.widget.hwnd!=0{InvalidateRect(a.widget.hwnd as HWND,null(),0);}}}}
             }
             if kind==0&&w==1{if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){
                 if let Some((due,video))=a.capture_due{
@@ -689,7 +875,13 @@ unsafe extern "system" fn wnd(h:HWND,m:u32,w:WPARAM,l:LPARAM)->LRESULT{
 
             if kind==0&&w==2{if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){a.switch_state.tick();}}}
             if w==2 {
-                if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){a.animate_dock();if !a.bar_hidden{hover_preview(&mut a);}}}
+                if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){a.animate_dock();
+                    if a.widget.mode==1&&a.widget.hwnd!=0{
+                        static LAST_FLAKE:OnceLock<Mutex<Instant>>=OnceLock::new();
+                        let mut last=LAST_FLAKE.get_or_init(||Mutex::new(Instant::now())).lock().unwrap();
+                        if last.elapsed()>=Duration::from_millis(80){InvalidateRect(a.widget.hwnd as HWND,null(),0);*last=Instant::now();}
+                    }
+                    if !a.bar_hidden{hover_preview(&mut a);}}}
                 let down=GetAsyncKeyState(VK_LBUTTON as i32)<0;
                 let right=GetAsyncKeyState(VK_RBUTTON as i32)<0;
                 static RIGHT_DOWN:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
@@ -789,7 +981,7 @@ unsafe extern "system" fn wnd(h:HWND,m:u32,w:WPARAM,l:LPARAM)->LRESULT{
         WM_LBUTTONDOWN if kind==3=>{
             let x=dip((l as u32&65535) as i16 as i32);let y=dip(((l as u32>>16)&65535) as i16 as i32);
             let mut b:RECT=zeroed();GetClientRect(h,&mut b);let width=dip(b.right);
-            let index=if (83..=120).contains(&y){-1}else if y>=157 && (y-157)%64>=20{(y-157)/64}else{-2};
+            let index=if (135..=172).contains(&y){-1}else if y>=209 && (y-209)%64>=20{(y-209)/64}else{-2};
             if index>=-1{VOLUME_DRAG.store(index,Ordering::Relaxed);SetCapture(h);set_drag_volume(h,x,width,index);}
             0
         },
@@ -802,9 +994,29 @@ unsafe extern "system" fn wnd(h:HWND,m:u32,w:WPARAM,l:LPARAM)->LRESULT{
             set_drag_volume(h,x,dip(b.right),VOLUME_DRAG.swap(-2,Ordering::Relaxed));ReleaseCapture();0
         },
         WM_CAPTURECHANGED if kind==3=>{VOLUME_DRAG.store(-2,Ordering::Relaxed);0},
+        WM_LBUTTONDOWN if kind==15=>{
+            let x=dip((l as u32&65535) as i16 as i32);
+            let y=dip(((l as u32>>16)&65535) as i16 as i32);
+            if x>=222&&y<38{
+                if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){a.widget.hwnd=0;a.widget.mode=0;a.widget.save();}}
+                DestroyWindow(h);
+            }else if y<40{
+                ReleaseCapture();SendMessageW(h,WM_NCLBUTTONDOWN,HTCAPTION as usize,0);
+            }
+            0
+        },
+        WM_EXITSIZEMOVE if kind==15=>{
+            if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){a.widget.remember();}}0
+        },
         WM_LBUTTONDOWN if kind==1=>{
             let x=dip((l as u32&65535) as i16 as i32);let y=dip(((l as u32>>16)&65535) as i16 as i32);
-            if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){a.drag=Some((x,y,x,y));SetCapture(h);}}0
+            if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){
+                let (sw,sh)=screen();
+                let hit=if a.prefs.hide_desktop_icons{None}else{desktop_pos(&a.desktop,&a.prefs,sw,sh).iter().position(|b|b.has(x,y))};
+                a.drag_item=hit;
+                if let Some(i)=hit{if !a.selected.contains(&i)&&GetAsyncKeyState(VK_CONTROL as i32)>=0{a.selected=vec![i];a.selection=Some(i);}}
+                a.drag=Some((x,y,x,y));SetCapture(h);InvalidateRect(h,null(),0);
+            }}0
         },
         WM_MOUSEMOVE if kind==1 && GetCapture()==h=>{
             let x=dip((l as u32&65535) as i16 as i32);let y=dip(((l as u32>>16)&65535) as i16 as i32);
@@ -890,7 +1102,8 @@ unsafe extern "system" fn wnd(h:HWND,m:u32,w:WPARAM,l:LPARAM)->LRESULT{
                     9=>{
                         if a.capture_due.is_some(){a.capture_due=None;if a.capture_panel!=0{DestroyWindow(h);a.capture_panel=0;}}
                         else if recording::active(){recording::stop();DestroyWindow(h);a.capture_panel=0;}
-                        else if y<80{
+                        else if y<38&&x>=520{DestroyWindow(h);a.capture_panel=0;}
+                        else if (47..=109).contains(&y){
                             let col=((x-12)/134).clamp(0,3);
                             if col==0||col==1{
                                 if a.capture_delay>0{a.capture_due=Some((Instant::now()+Duration::from_secs(a.capture_delay),col==1));}
@@ -971,6 +1184,15 @@ unsafe extern "system" fn wnd(h:HWND,m:u32,w:WPARAM,l:LPARAM)->LRESULT{
                     }
                     1=>{ReleaseCapture();let (sw,sh)=screen();let b=desktop_pos(&a.desktop,&a.prefs,sw,sh);
                         if let Some((x0,y0,_,_))=a.drag.take(){
+                            let dragging=a.drag_item.take();
+                            if dragging.is_some()&&((x0-x).abs()>5||(y0-y).abs()>5){
+                                if let Some(i)=dragging{if !a.selected.contains(&i){a.selected=vec![i];}}
+                                let (cw,ch)=cell(&a.prefs);let dx=((x-x0) as f32/cw as f32).round() as i32;let dy=((y-y0) as f32/ch as f32).round() as i32;
+                                let selected=a.selected.clone();
+                                a.undo_desktop=Some(a.prefs.desk.clone());
+                                let App{desktop,prefs,..}=&mut *a;
+                                move_desktop(desktop,prefs,&selected,dx,dy,sw,sh);
+                            }else
                             if (x-x0).abs()>5||(y-y0).abs()>5{let boxx=r(x0.min(x),y0.min(y),(x-x0).abs(),(y-y0).abs());
                                 let hits:Vec<usize>=b.iter().enumerate().filter(|(_,v)|v.x<boxx.x+boxx.w&&v.x+v.w>boxx.x&&v.y<boxx.y+boxx.h&&v.y+v.h>boxx.y).map(|(i,_)|i).collect();
                                 if GetAsyncKeyState(VK_CONTROL as i32)<0{for i in hits{if !a.selected.contains(&i){a.selected.push(i)}}}else{a.selected=hits;}a.selection=None;
@@ -982,7 +1204,9 @@ unsafe extern "system" fn wnd(h:HWND,m:u32,w:WPARAM,l:LPARAM)->LRESULT{
                     2=>{
                         let list=platform::results(&a.search,&a.catalog,&a.desktop,&quick_items());
                         let mut client:RECT=zeroed();GetClientRect(h,&mut client);let width=dip(client.right);
-                        if a.search.is_empty()&&y>=510&&y<570&&x>=width-160{
+                        if y>=588&&x>=width-104{
+                            show_power_menu(h);close_panel(h);a.menu=0;
+                        }else if a.search.is_empty()&&y>=510&&y<570&&x>=width-160{
                             let key=if x<width-116{VK_MEDIA_PREV_TRACK}else if x<width-72{VK_MEDIA_PLAY_PAUSE}else{VK_MEDIA_NEXT_TRACK};
                             media::control(if key==VK_MEDIA_PREV_TRACK{0}else if key==VK_MEDIA_PLAY_PAUSE{if a.media.playing{3}else{1}}else{2});if key==VK_MEDIA_PLAY_PAUSE{a.media.playing=!a.media.playing;InvalidateRect(h,null(),0);}
                         }else if y>=16&&y<50&&x>=width-56{
@@ -992,13 +1216,15 @@ unsafe extern "system" fn wnd(h:HWND,m:u32,w:WPARAM,l:LPARAM)->LRESULT{
                     }
                     3=>{
                         let mut b:RECT=zeroed();GetClientRect(h,&mut b);let width=dip(b.right);
-                        if y>=85&&y<115{let level=((x-24)*100/(width-48)).clamp(0,100);let _=audio::set(level);a.sound=audio::read();InvalidateRect(h,null(),0);}
-                        else if y>=120&&y<152&&x>width-155{
+                        if y<44&&x>=width-55{platform::shell_open("ms-settings:sound","","");}
+                        else if (46..=94).contains(&y){show_network(h);}
+                        else if y>=135&&y<172{let level=((x-24)*100/(width-48)).clamp(0,100);let _=audio::set(level);a.sound=audio::read();InvalidateRect(h,null(),0);}
+                        else if y>=172&&y<204&&x>width-155{
                             let key=if x<width-110{VK_MEDIA_PREV_TRACK}else if x<width-70{VK_MEDIA_PLAY_PAUSE}else{VK_MEDIA_NEXT_TRACK};
                             media::control(if key==VK_MEDIA_PREV_TRACK{0}else if key==VK_MEDIA_PLAY_PAUSE{if a.media.playing{3}else{1}}else{2});if key==VK_MEDIA_PLAY_PAUSE{a.media.playing=!a.media.playing;InvalidateRect(h,null(),0);}
                         }
-                        else if y>=157{let index=((y-157)/64).max(0) as usize;if let Some(session)=a.sessions.get(index){let pid=session.pid;let level=((x-24)*100/(width-48)).clamp(0,100);let _=audio::set_session(pid,level);a.sessions=audio::sessions();InvalidateRect(h,null(),0);}}
-                        else if x<55&&y<85{let _=audio::toggle();a.sound=audio::read();InvalidateRect(h,null(),0);}
+                        else if y>=209{let index=((y-209)/64).max(0) as usize;if let Some(session)=a.sessions.get(index){let pid=session.pid;let level=((x-24)*100/(width-48)).clamp(0,100);let _=audio::set_session(pid,level);a.sessions=audio::sessions();InvalidateRect(h,null(),0);}}
+                        else if x<55&&(105..=145).contains(&y){let _=audio::toggle();a.sound=audio::read();InvalidateRect(h,null(),0);}
                     }
                     _=>()
                 }
@@ -1013,23 +1239,25 @@ unsafe extern "system" fn wnd(h:HWND,m:u32,w:WPARAM,l:LPARAM)->LRESULT{
         },
         WM_RBUTTONUP if kind==0=>{
             let x=dip((l as u32&65535) as i16 as i32);let (sw,_)=screen();
-            if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){let x=if a.settings.options.mac_bar{x+a.start(sw)-12}else{x};let dx=x-a.start(sw)-a.slot_offset();if dx>=0{if let Some(id)=a.slots().get((dx/44) as usize).and_then(|s|s.hwnd){task_context(&mut a,id);}}}}0
+            if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){let x=if a.settings.options.mac_bar{x+a.start(sw)-12}else{x};let dx=x-a.start(sw)-a.slot_offset();if dx>=0{if let Some(slot)=a.slots().get((dx/44) as usize).cloned(){pin_context(&mut a,slot.item,slot.hwnd,h);}}}}0
+        },
+        WM_RBUTTONUP if kind==2=>{
+            let x=dip((l as u32&65535) as i16 as i32);let y=dip(((l as u32>>16)&65535) as i16 as i32);
+            if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){
+                if a.search.is_empty()&&x>=22&&y>=150&&y<432{
+                    let col=(x-22)/114;let row=(y-150)/100;
+                    if col<5{if let Some(item)=a.pins.get((row*5+col) as usize).cloned(){pin_context(&mut a,item,None,h);}}
+                }else if !a.search.is_empty()&&y>=144{
+                    let results=platform::results(&a.search,&a.catalog,&a.desktop,&quick_items());
+                    if let Some(item)=results.get(((y-144)/48) as usize).cloned(){pin_context(&mut a,item,None,h);}
+                }
+            }}0
         },
         WM_RBUTTONUP if kind==5=>{if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){let id=a.preview_task;task_context(&mut a,id);}}0},
         WM_RBUTTONUP if kind==1=>{
-            let mut pt:POINT=zeroed();GetCursorPos(&mut pt);let menu=CreatePopupMenu();
-            AppendMenuW(menu,MF_STRING,1,ui::wide("Arke ile aç").as_ptr());
-            AppendMenuW(menu,MF_STRING,2,ui::wide("Yenile").as_ptr());
-            AppendMenuW(menu,MF_STRING,3,ui::wide("Masaüstü ayarları").as_ptr());
-            AppendMenuW(menu,MF_SEPARATOR,0,null());
-            AppendMenuW(menu,MF_STRING,4,ui::wide("Tümünü seç").as_ptr());
-            AppendMenuW(menu,MF_STRING,5,ui::wide("Seçilenlerin yollarını kopyala").as_ptr());
-            if !a_selected_empty(){AppendMenuW(menu,MF_STRING,6,ui::wide("Geri dönüşüm kutusuna taşı").as_ptr());}
-            SetForegroundWindow(h);let cmd=TrackPopupMenu(menu,TPM_RETURNCMD,pt.x,pt.y,0,h,null());DestroyMenu(menu);
-            if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){match cmd{1=>{if let Some(&i)=a.selected.first(){launch_item(a.desktop[i].clone())}else{platform::arke_folder(&desktop_dir());}},2=>{a.desktop=read_desktop(a.prefs.show_ext);InvalidateRect(h,null(),0);},3=>{platform::shell_open("ms-settings:personalization-background","","");},
-                4=>{a.selected=(0..a.desktop.len()).collect();InvalidateRect(h,null(),0);},
-                5=>{let paths=a.selected.iter().filter_map(|i|a.desktop.get(*i)).map(|v|v.target.clone()).collect::<Vec<_>>().join("\r\n");copy_text(h,&paths);},
-                6=>{let items:Vec<Item>=a.selected.iter().filter_map(|i|a.desktop.get(*i).cloned()).collect();recycle(&items);a.desktop=read_desktop(a.prefs.show_ext);a.selected.clear();a.selection=None;InvalidateRect(h,null(),0);},_=>()}}}0
+            let x=dip((l as u32&65535) as i16 as i32);let y=dip(((l as u32>>16)&65535) as i16 as i32);
+            if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){desktop_context(&mut a,h,x,y);}}
+            0
         },
         WM_LBUTTONDBLCLK if kind==1=>{
             let x=dip((l as u32&65535) as i16 as i32);let y=dip(((l as u32>>16)&65535) as i16 as i32);
@@ -1051,8 +1279,47 @@ unsafe extern "system" fn wnd(h:HWND,m:u32,w:WPARAM,l:LPARAM)->LRESULT{
         WM_ACTIVATE if kind==14&&(w&0xffff)==0=>{
             if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){a.search_window=0;}}close_panel(h);0
         }
+        WM_KEYDOWN if kind==2&&(w==9||w==37||w==38||w==39||w==40||w==13)=>{
+            if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){
+                let count=a.menu_count();
+                let current=a.menu_focus.unwrap_or(0);
+                if w==13{
+                    if current==count-1{show_power_menu(h);close_panel(h);a.menu=0;}
+                    else if current==0&&!a.search.is_empty(){
+                        let list=platform::results(&a.search,&a.catalog,&a.desktop,&quick_items());
+                        if let Some(it)=list.first(){launch_item(it.clone());close_panel(h);a.menu=0;}
+                    }else if current==1{
+                        PostMessageW(BAR_HANDLE.load(Ordering::Relaxed) as HWND,WM_APP+40,0,0);close_panel(h);a.menu=0;
+                    }else if current>=2{
+                        if a.search.is_empty(){
+                            let n=a.pins.len().min(12);
+                            if current<2+n{launch_item(a.pins[current-2].clone());close_panel(h);a.menu=0;}
+                            else{let k=current-2-n;media::control(if k==0{0}else if k==2{2}else if a.media.playing{3}else{1});}
+                        }else{
+                            let list=platform::results(&a.search,&a.catalog,&a.desktop,&quick_items());
+                            if let Some(it)=list.get(current-2){launch_item(it.clone());close_panel(h);a.menu=0;}
+                        }
+                    }
+                }else{
+                    let reverse=GetAsyncKeyState(VK_SHIFT as i32)<0;
+                    let next=if w==9{if reverse{(current+count-1)%count}else if a.menu_focus.is_none(){0}else{(current+1)%count}}
+                        else if w==37{(current+count-1)%count}
+                        else if w==39{(current+1)%count}
+                        else if w==38{if a.search.is_empty()&&current>=7&&current<2+a.pins.len().min(12){current-5}else{current.saturating_sub(1)}}
+                        else if a.search.is_empty()&&current>=2&&current<2+a.pins.len().min(12){(current+5).min(count-1)}
+                        else{(current+1).min(count-1)};
+                    a.menu_focus=Some(next);
+                }
+                InvalidateRect(h,null(),0);
+            }}0
+        }
         WM_CHAR if kind==2=>{
-            if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){let c=char::from_u32(w as u32).unwrap_or('\0');if c=='\u{8}'{a.search.pop();}else if c=='\r'{let list=platform::results(&a.search,&a.catalog,&a.desktop,&quick_items());if let Some(it)=list.first(){launch_item(it.clone());close_panel(h);a.menu=0}}else if !c.is_control(){a.search.push(c)}InvalidateRect(h,null(),0);}}0
+            if let Some(app)=APP.get(){if let Ok(mut a)=app.try_lock(){
+                let c=char::from_u32(w as u32).unwrap_or('\0');
+                if c=='\u{8}'{a.search.pop();a.menu_focus=Some(0);}
+                else if !c.is_control(){a.search.push(c);a.menu_focus=Some(0);}
+                InvalidateRect(h,null(),0);
+            }}0
         }
         WM_ACTIVATE if (kind==2||kind==3)&&(w&0xffff)==0=>{close_panel(h);0},
         WM_KEYDOWN if w==27&&kind==13=>{
@@ -1114,16 +1381,16 @@ unsafe fn close_panel(handle:HWND){
     });
 }
 unsafe fn create(kind:isize,x:i32,y:i32,w:i32,h:i32,top:bool)->HWND{
-    let ex=WS_EX_TOOLWINDOW|if kind==14{WS_EX_LAYERED}else{0}|if top{WS_EX_TOPMOST}else{0}|if kind==5||kind==4||kind==8||kind==10||kind==11{WS_EX_NOACTIVATE}else{0};
+    let ex=WS_EX_TOOLWINDOW|if kind==14{WS_EX_LAYERED}else{0}|if top{WS_EX_TOPMOST}else{0}|if kind==5||kind==4||kind==8||kind==10||kind==11||kind==15{WS_EX_NOACTIVATE}else{0};
     let animated=kind==2||kind==3||kind==12||(kind==13&&MAC_BAR.load(Ordering::Relaxed));
     let mac_motion=animated&&MAC_BAR.load(Ordering::Relaxed);
     let initial_y=if mac_motion{y-46}else if animated{y+h-1}else{y};
     let initial_h=if animated&&!mac_motion{1}else{h};
     let handle=CreateWindowExW(ex,wide("RustShellV1").as_ptr(),wide("RustShell").as_ptr(),WS_POPUP,px(x),px(initial_y),px(w),px(initial_h),null_mut(),null_mut(),GetModuleHandleW(null()),null());
     if handle.is_null(){return handle}
-    if kind==8||kind==9||kind==10||kind==12||kind==13{let region=CreateRoundRectRgn(0,0,px(w)+1,px(h)+1,px(42),px(42));SetWindowRgn(handle,region,1);}
+    if kind==8||kind==9||kind==10||kind==12||kind==13||kind==15{let region=CreateRoundRectRgn(0,0,px(w)+1,px(h)+1,px(42),px(42));SetWindowRgn(handle,region,1);}
     SetWindowLongPtrW(handle,GWLP_USERDATA,kind);
-    ShowWindow(handle,if kind==5||kind==4||kind==8||kind==10||kind==11{SW_SHOWNOACTIVATE}else{SW_SHOW});
+    ShowWindow(handle,if kind==5||kind==4||kind==8||kind==10||kind==11||kind==15{SW_SHOWNOACTIVATE}else{SW_SHOW});
     if animated{
         let window_id=handle as isize;
         std::thread::spawn(move || unsafe{
@@ -1150,7 +1417,26 @@ unsafe fn create(kind:isize,x:i32,y:i32,w:i32,h:i32,top:bool)->HWND{
     }
     handle
 }
-unsafe fn show_menu(a:&mut App){if a.menu!=0{close_panel(a.menu as HWND);a.menu=0;return}let (w,h)=screen();let start=a.start(w);let handle=create(2,start.min(w-610),h-a.bar_height()-620,600,614,true);a.menu=handle as isize;SetForegroundWindow(handle);}
+unsafe fn show_power_menu(owner:HWND){
+    let menu=CreatePopupMenu();
+    if menu.is_null(){return}
+    AppendMenuW(menu,MF_STRING,1,ui::wide("Bilgisayarı kapat").as_ptr());
+    AppendMenuW(menu,MF_STRING,2,ui::wide("Yeniden başlat").as_ptr());
+    let mut pt:POINT=zeroed();GetCursorPos(&mut pt);
+    let choice=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,pt.x,pt.y,0,owner,null());
+    DestroyMenu(menu);
+    if choice!=1&&choice!=2{return}
+    let prompt=if choice==1{"Bilgisayar kapatılsın mı? Açık çalışmalarınızı kaydedin."}
+        else{"Bilgisayar yeniden başlatılsın mı? Açık çalışmalarınızı kaydedin."};
+    if MessageBoxW(null_mut(),ui::wide(prompt).as_ptr(),ui::wide("Güç").as_ptr(),MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)!=IDYES{return}
+    let exe=std::env::var_os("SystemRoot").map(std::path::PathBuf::from)
+        .unwrap_or_else(||std::path::PathBuf::from(r"C:\Windows")).join("System32").join("shutdown.exe");
+    if let Err(e)=std::process::Command::new(exe).args([if choice==1{"/s"}else{"/r"},"/t","0"]).spawn(){
+        let msg=ui::wide(&format!("Güç işlemi başlatılamadı. {e}"));
+        MessageBoxW(owner,msg.as_ptr(),wide("RustShell").as_ptr(),MB_OK|MB_ICONWARNING);
+    }
+}
+unsafe fn show_menu(a:&mut App){if a.menu!=0{close_panel(a.menu as HWND);a.menu=0;return}a.menu_focus=None;let (w,h)=screen();let start=a.start(w);let handle=create(2,start.min(w-610),h-a.bar_height()-656,600,650,true);a.menu=handle as isize;SetForegroundWindow(handle);}
 unsafe fn show_search(a:&mut App){
     if a.search_window!=0{SetForegroundWindow(a.search_window as HWND);return}
     if a.menu!=0{close_panel(a.menu as HWND);a.menu=0;}
@@ -1167,11 +1453,26 @@ unsafe fn show_calendar(a:&mut App){
     let hwnd=create(12,x,(h-a.bar_height()-374).max(0),340,366,true);
     a.calendar.hwnd=hwnd as isize;SetForegroundWindow(hwnd);
 }
-unsafe fn show_volume(a:&mut App){if a.popup!=0{close_panel(a.popup as HWND);a.popup=0;return}let (w,h)=screen();let height=196+(a.sessions.len().min(7) as i32)*64;let handle=create(3,w-460,h-a.bar_height()-height-10,430,height,true);a.popup=handle as isize;SetForegroundWindow(handle);}
+unsafe fn show_volume(a:&mut App){if a.popup!=0{close_panel(a.popup as HWND);a.popup=0;return}let (w,h)=screen();let height=248+(a.sessions.len().min(7) as i32)*64;let handle=create(3,w-460,(h-a.bar_height()-height-10).max(0),430,height,true);a.popup=handle as isize;SetForegroundWindow(handle);}
 unsafe fn show_network(hwnd:HWND){
     let mut pt:POINT=zeroed();GetCursorPos(&mut pt);
     let menu=CreatePopupMenu();
-    AppendMenuW(menu,MF_STRING|MF_GRAYED,0,ui::wide(if network::online(){"İnternet bağlı"}else{"İnternet bağlantısı yok"}).as_ptr());
+    let state=network::status();
+    AppendMenuW(menu,MF_STRING|MF_GRAYED,0,ui::wide("Ağ bağlantısı").as_ptr());
+    if !state.name.is_empty(){
+        AppendMenuW(menu,MF_STRING|MF_GRAYED,0,wide(&state.name.replace('&',"&&")).as_ptr());
+        let kind=match state.kind{1=>"Wi-Fi",2=>"Mobil ağ",3=>"Ethernet / VPN",_=>"Diğer"};
+        AppendMenuW(menu,MF_STRING|MF_GRAYED,0,ui::wide(kind).as_ptr());
+    }
+    let label=match state.level{
+        3=>"İnternet bağlı",2=>"Sınırlı erişim",1=>"Yalnızca yerel ağ",_=>"İnternet bağlantısı yok"
+    };
+    AppendMenuW(menu,MF_STRING|MF_GRAYED,0,ui::wide(label).as_ptr());
+    if let Some(bars)=state.bars{
+        let signal=if ui::english(){format!("Wi-Fi signal: {}/4",bars.min(4))}
+            else{format!("Wi-Fi sinyali: {}/4",bars.min(4))};
+        AppendMenuW(menu,MF_STRING|MF_GRAYED,0,wide(&signal).as_ptr());
+    }
     AppendMenuW(menu,MF_SEPARATOR,0,null());
     AppendMenuW(menu,MF_STRING,1,ui::wide("Ağ ayarları").as_ptr());
     AppendMenuW(menu,MF_STRING,2,ui::wide("Wi-Fi ayarları").as_ptr());
@@ -1184,11 +1485,12 @@ unsafe fn show_network(hwnd:HWND){
 unsafe fn switcher_probe(){
     let _co=Com::init();
     let class=wide("RustShellV1");
-    let wc=WNDCLASSW{style:CS_HREDRAW|CS_VREDRAW,lpfnWndProc:Some(wnd),hInstance:GetModuleHandleW(null()),hCursor:LoadCursorW(null_mut(),IDC_ARROW),lpszClassName:class.as_ptr(),..zeroed()};
+    let wc=WNDCLASSW{style:CS_HREDRAW|CS_VREDRAW,lpfnWndProc:Some(wnd),hInstance:GetModuleHandleW(null()),hIcon:LoadIconW(GetModuleHandleW(null()),1usize as *const u16),hCursor:LoadCursorW(null_mut(),IDC_ARROW),lpszClassName:class.as_ptr(),..zeroed()};
     if RegisterClassW(&wc)==0{return}
     APP.set(Mutex::new(App::new())).ok();
     let app=APP.get().unwrap();let mut a=app.lock().unwrap();
     if platform::local().join("RustShell/settings.json").is_file(){let App{settings,switch_state,..}=&mut *a;settings.options.apply(switch_state);}
+            if a.widget.mode!=0{let mode=a.widget.mode;show_desktop_widget(&mut a,mode);}
             a.update_bar_shape();let wall=a.wallpaper.clone();a.switch_state.pool(wall.as_ref());drop(a);
     let memory=||->usize{processes::scan().iter().find(|p|p.pid==std::process::id()).map(|p|p.memory).unwrap_or(0)};
     let idle=memory();
@@ -1268,6 +1570,7 @@ fn main(){
         SetTimer(bar,1,500,None);SetTimer(bar,2,25,None);
         let mut msg:MSG=zeroed();
         while GetMessageW(&mut msg,null_mut(),0,0)>0{TranslateMessage(&msg);DispatchMessageW(&msg);}
+        if let Some(app)=APP.get(){if let Ok(mut a)=app.lock(){workarea::restore(&mut a.fullscreen_fit);}}
         set_dock_workarea(false);
         if !hook.is_null(){UnhookWindowsHookEx(hook);}
         if !mouse_hook.is_null(){UnhookWindowsHookEx(mouse_hook);}

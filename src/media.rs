@@ -1,7 +1,7 @@
 use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager as Manager;
 use std::sync::{OnceLock,Mutex,atomic::{AtomicBool,Ordering}};
 #[derive(Clone,Default)]
-pub struct Track{pub title:String,pub playing:bool,pub cover:Option<super::Pixels>}
+pub struct Track{pub title:String,pub playing:bool,pub cover:Option<super::Pixels>,pub source:String,pub video:bool}
 static CACHE:OnceLock<Mutex<Track>>=OnceLock::new();
 static BUSY:AtomicBool=AtomicBool::new(false);
 static ART:OnceLock<Mutex<(String,std::time::Instant)>>=OnceLock::new();
@@ -44,9 +44,47 @@ fn properties()->Option<(windows::Media::Control::GlobalSystemMediaTransportCont
     Some((session,props,full))
 }
 fn query()->Track{
-    let Some((session,_,title))=properties()else{return Track::default()};
+    let Some((session,props,title))=properties()else{return Track::default()};
     let playing=session.GetPlaybackInfo().and_then(|v|v.PlaybackStatus()).map(|s|s.0==4).unwrap_or(false);
-    Track{title,playing,cover:None}
+    let source=session.SourceAppUserModelId().map(|s|s.to_string()).unwrap_or_default();
+    let video=props.PlaybackType().and_then(|v|v.Value()).map(|v|v.0==2).unwrap_or(false);
+    Track{title,playing,cover:None,source,video}
+}
+// Only hide the taskbar for video playing in the foreground fullscreen app.
+pub fn foreground_video(track:&Track)->bool{
+    if !track.playing||track.source.is_empty(){return false}
+    let hwnd=unsafe{super::GetForegroundWindow()};
+    if hwnd.is_null(){return false}
+    let (path,app)=super::icons::process_art(super::tasks::pid(hwnd));
+    let title=super::tasks::title(hwnd);
+    matches_video(track,&path,&app,&title)
+}
+fn matches_video(track:&Track,path:&str,app:&str,title:&str)->bool{
+    if !track.playing{return false}
+    let source=track.source.to_lowercase();
+    let exe=std::path::Path::new(path).file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
+    let app=app.to_lowercase();
+    let same=(!exe.is_empty()&&source.contains(&exe))||(!app.is_empty()&&source==app);
+    let youtube=title.to_lowercase().contains("youtube");
+    let browser=["chrome","msedge","firefox","opera","brave","vivaldi"].contains(&exe.as_str());
+    let media_title=track.title.rsplit(" · ").next().unwrap_or("").trim().to_lowercase();
+    let matching_title=!media_title.is_empty()&&title.to_lowercase().contains(&media_title);
+    same&&(track.video||youtube)&&(!browser||matching_title)
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn only_foreground_video_hides_bar(){
+        let mut t=Track{playing:true,source:"Chrome".into(),title:"Video".into(),video:false,..Default::default()};
+        assert!(matches_video(&t,r"C:\Chrome\chrome.exe","","Video - YouTube"));
+        assert!(!matches_video(&t,r"C:\Firefox\firefox.exe","","Video - YouTube"));
+        assert!(!matches_video(&t,r"C:\Chrome\chrome.exe","","Document"));
+        t.video=true;
+        assert!(matches_video(&t,r"C:\Chrome\chrome.exe","","Video - YouTube"));
+        assert!(!matches_video(&t,r"C:\Chrome\chrome.exe","","Movie"));
+        t.playing=false;
+        assert!(!matches_video(&t,r"C:\Chrome\chrome.exe","","Video - YouTube"));
+    }
 }
 fn artwork()->Option<(String,super::Pixels)>{
     use windows::Storage::Streams::DataReader;

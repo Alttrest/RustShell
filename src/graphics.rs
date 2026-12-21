@@ -155,6 +155,22 @@ impl Surface{
         SelectObject(self.dc,old);
     }}
     pub fn text(&mut self,b:R,s:&str,sz:i32,weight:i32,c:u32){self.text_flags(b,s,sz,weight,c,FACE,DT_SINGLELINE|DT_VCENTER|DT_LEFT)}
+    pub fn input(&mut self,b:R,value:&str,placeholder:&str,sz:i32,focused:bool){unsafe{
+        let f=*self.fonts.entry((px(sz),400,FACE)).or_insert_with(||CreateFontW(
+            -px(sz),0,0,0,400,0,0,0,DEFAULT_CHARSET as u32,OUT_DEFAULT_PRECIS as u32,
+            CLIP_DEFAULT_PRECIS as u32,CLEARTYPE_QUALITY as u32,DEFAULT_PITCH as u32,wide(FACE).as_ptr()));
+        let old=SelectObject(self.dc,f);
+        let measure=|s:&str|{let t=wide(s);let mut size:SIZE=zeroed();
+            GetTextExtentPoint32W(self.dc,t.as_ptr(),(t.len()-1) as i32,&mut size);dip(size.cx)};
+        let mut visible=value;
+        while !visible.is_empty()&&measure(visible)>b.w-5{
+            let n=visible.chars().next().unwrap().len_utf8();visible=&visible[n..];
+        }
+        let width=measure(visible);
+        SelectObject(self.dc,old);
+        self.text(b,if value.is_empty(){placeholder}else{visible},sz,400,if value.is_empty(){SUB}else{INK});
+        if focused{self.fill(r(b.x+width+1,b.y+7,2,(b.h-14).max(4)),BLUE);}
+    }}
     pub fn center(&mut self,b:R,s:&str,sz:i32,weight:i32,c:u32){self.text_flags(b,s,sz,weight,c,FACE,DT_SINGLELINE|DT_VCENTER|DT_CENTER)}
     pub fn glyph(&mut self,b:R,s:&str,sz:i32,c:u32){ self.text_flags(b,s,sz,400,c,FLUENT,DT_SINGLELINE|DT_VCENTER|DT_CENTER) }
     pub fn bitmap(&mut self,b:R,img:&Pixels){

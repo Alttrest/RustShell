@@ -1,6 +1,6 @@
 [package]
 name = "rust-shell"
-version = "7.1.1"
+version = "7.3.2"
 license = "MIT"
 edition = "2021"
 
@@ -17,7 +17,7 @@ windows-sys = { version = "0.59", features = [
   "Win32_Storage_Packaging_Appx", "Win32_Networking_WinInet", "Win32_System_SystemServices", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus", "Win32_UI_Controls_Dialogs"
 ] }
 windows = { version = "0.58", features = [
-  "Media_Control", "Foundation", "Storage_Streams",
+  "Media_Control", "Foundation", "Foundation_Collections", "Networking_Connectivity", "Storage_Streams",
   "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Com_StructuredStorage",
   "Win32_System_Variant", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem",
   "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Devices_FunctionDiscovery",
@@ -31,6 +31,7 @@ winreg = "0.56"
 
 [profile.release]
 strip = true
+
 
 
 
