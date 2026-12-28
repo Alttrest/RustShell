@@ -206,6 +206,10 @@ pub enum Part {
     Start,
     Search,
     Slot(usize),
+    /// The arrow of the icons that do not fit.
+    Hidden,
+    /// An icon of the notification area.
+    Tray(usize),
     Network,
     Volume,
     Clock,
@@ -220,12 +224,16 @@ pub struct Layout {
     pub labels: bool,
     /// Whether a slot stands for all the windows of its program.
     pub combined: bool,
+    /// Whether the network shares its part with an arrow, when the icons are of another program.
+    pub arrow: bool,
 }
 impl Layout {
-    /// `length` is the long side. `combined` has one slot for each program.
+    /// `length` is the long side, `tray` what `tray::split` gives and `combined` has one slot
+    /// for each program.
     pub fn new(
         o: &Choices,
         length: i32,
+        tray: Option<(usize, bool)>,
         separate: Vec<tasks::Slot>,
         combined: Vec<tasks::Slot>,
     ) -> Self {
@@ -256,10 +264,20 @@ impl Layout {
             end -= 30;
             parts.push((Part::Volume, at(end, 30)));
         }
-        let tray = 30 * (o.network as i32 + o.hidden_icons as i32);
-        if tray > 0 {
-            end -= tray;
-            parts.push((Part::Network, at(end, tray)));
+        let arrow = o.hidden_icons && tray.is_none();
+        let network = 30 * (o.network as i32 + arrow as i32);
+        if network > 0 {
+            end -= network;
+            parts.push((Part::Network, at(end, network)));
+        }
+        let (icons, more) = tray.unwrap_or_default();
+        for i in (0..icons).rev() {
+            end -= 26;
+            parts.push((Part::Tray(i), at(end, 26)));
+        }
+        if more {
+            end -= 24;
+            parts.push((Part::Hidden, at(end, 24)));
         }
         let weather = match (vertical, o.small) {
             (false, false) => 141,
@@ -355,6 +373,7 @@ impl Layout {
             icon: if cell == tight || o.small { 20 } else { 26 },
             labels: label > 0,
             combined: is_combined,
+            arrow,
         }
     }
     pub fn part(&self, x: i32, y: i32) -> Option<(Part, R)> {
@@ -425,7 +444,8 @@ impl App {
             .cloned()
             .collect();
         let length = if choices.side.is_vertical() { h } else { w };
-        Layout::new(&choices, length, separate, combined)
+        let tray = tray::split(choices.hidden_icons);
+        Layout::new(&choices, length, tray, separate, combined)
     }
     pub fn beside_bar(&self, w: i32, h: i32, along: i32, gap: i32) -> (i32, i32) {
         let side = self.bar_side();
@@ -528,7 +548,8 @@ impl App {
                 || self.menu != 0
                 || self.popup != 0
                 || self.calendar.hwnd != 0
-                || self.preview != 0;
+                || self.preview != 0
+                || tray::is_panel_open();
             if needed {
                 self.dock_activity = Instant::now();
             }
@@ -587,6 +608,11 @@ impl App {
         );
         for (part, b) in &layout.parts {
             let (part, b) = (*part, *b);
+            let button = if vertical {
+                b
+            } else {
+                r(b.x, b.y + 7, b.w, b.h - 12)
+            };
             match part {
                 Part::Weather => self.paint_weather(c, b, vertical, small),
                 Part::Start if vertical => c.window_logo(b),
@@ -608,14 +634,13 @@ impl App {
                             icon.x += 31;
                         }
                     }
-                    if choices.hidden_icons {
+                    if layout.arrow {
                         c.glyph(icon, "\u{e70d}", 15, INK);
                     }
                 }
-                Part::Volume if vertical => c.glyph(b, self.sound.glyph(), 18, INK),
-                Part::Volume => {
-                    c.glyph(r(b.x, b.y + 7, b.w, b.h - 12), self.sound.glyph(), 18, INK)
-                }
+                Part::Hidden => c.glyph(button, "\u{e70d}", 15, INK),
+                Part::Tray(i) => tray::draw(c, button, i),
+                Part::Volume => c.glyph(button, self.sound.glyph(), 18, INK),
                 Part::Clock => {
                     let now = chrono::Local::now();
                     let time = now.format("%H:%M").to_string();
@@ -719,7 +744,9 @@ impl App {
             return;
         };
         match part {
-            Part::Weather => (),
+            // `tray::mouse` tells the program of an icon.
+            Part::Weather | Part::Tray(_) => (),
+            Part::Hidden => tray::toggle_panel(self, b),
             Part::Start => show_menu(self),
             Part::Search => show_search(self),
             Part::Network => show_network(h),
@@ -832,7 +859,7 @@ mod tests {
     #[test]
     fn default_parts_are_where_they_always_were() {
         let (w, n) = (1920, 7);
-        let layout = Layout::new(&Choices::default(), w, slots(3, 4), slots(3, 1));
+        let layout = Layout::new(&Choices::default(), w, None, slots(3, 4), slots(3, 1));
         let start = (w - (224 + n * 44)) / 2;
         for (part, x, width) in [
             (Part::Weather, 0, 141),
@@ -857,7 +884,13 @@ mod tests {
     #[test]
     fn nothing_is_on_top_of_anything() {
         let whens = [When::Never, When::Always, When::Full];
-        let separate = [0, 3, 40].map(|windows| slots(5, windows));
+        let cases = [
+            (0, None),
+            (3, Some((4, true))),
+            (40, None),
+            (40, Some((8, false))),
+        ]
+        .map(|(windows, tray)| (slots(5, windows), tray));
         let combined = slots(5, 2);
         for (w, h) in [(1024, 768), (800, 600), (1920, 1080)] {
             for side in [Side::Bottom, Side::Top, Side::Left, Side::Right] {
@@ -866,7 +899,7 @@ mod tests {
                         whens.iter().flat_map(|a| whens.iter().map(|b| (*a, *b)))
                     {
                         for flags in 0..16 {
-                            for separate in &separate {
+                            for (separate, tray) in &cases {
                                 let o = Choices {
                                     side,
                                     search,
@@ -880,8 +913,13 @@ mod tests {
                                 };
                                 let place = o.place(w, h);
                                 let length = place.w.max(place.h);
-                                let layout =
-                                    Layout::new(&o, length, separate.clone(), combined.clone());
+                                let layout = Layout::new(
+                                    &o,
+                                    length,
+                                    *tray,
+                                    separate.clone(),
+                                    combined.clone(),
+                                );
                                 for (i, (part, b)) in layout.parts.iter().enumerate() {
                                     assert!(
                                         b.x >= 0
@@ -902,14 +940,28 @@ mod tests {
         }
     }
     #[test]
+    fn the_icons_go_before_the_network() {
+        let o = Choices::default();
+        let layout = Layout::new(&o, 1920, Some((4, true)), slots(3, 4), slots(3, 1));
+        assert!(!layout.arrow);
+        for (part, x, width) in [
+            (Part::Network, 1770, 30),
+            (Part::Tray(3), 1744, 26),
+            (Part::Tray(0), 1666, 26),
+            (Part::Hidden, 1642, 24),
+        ] {
+            assert_eq!(layout.place(part), Some(r(x, 0, width, BAR)), "{part:?}");
+        }
+    }
+    #[test]
     fn labels_last_until_it_is_full() {
         let o = Choices {
             combine: When::Full,
             labels: true,
             ..Default::default()
         };
-        assert!(Layout::new(&o, 1024, slots(2, 2), slots(2, 1)).labels);
-        let full = Layout::new(&o, 1024, slots(2, 9), slots(2, 1));
+        assert!(Layout::new(&o, 1024, None, slots(2, 2), slots(2, 1)).labels);
+        let full = Layout::new(&o, 1024, None, slots(2, 9), slots(2, 1));
         assert!(!full.labels && full.combined);
         assert_eq!(full.slots.len(), 3);
     }

@@ -42,6 +42,7 @@ mod switcher;
 mod tasks;
 mod theme;
 mod thumbnail;
+mod tray;
 mod ui;
 mod watch;
 mod weather;
@@ -505,6 +506,7 @@ impl App {
         let mut c = Surface::new(px(w), px(h)).unwrap();
         match kind {
             1 => self.paint_desktop(&mut c, w, h),
+            tray::PANEL | tray::TIP | tray::BALLOON => self.paint_tray(&mut c, kind, w, h),
             15 => self.widget.draw(&mut c, &self.weather, w, h),
             16 => desktop_menu::draw(&mut c, self),
             17 => {
@@ -2258,9 +2260,22 @@ unsafe fn task_context(a: &mut App, task: isize) {
 unsafe extern "system" fn wnd(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let kind = GetWindowLongPtrW(h, GWLP_USERDATA);
     match m {
-        // Activated by a click, the bar would never find active the window to minimize, and the
-        // desktop would cover the others.
+        // Activated by a click, the bar would never find active the window to minimize, the desktop
+        // would cover the others, and the arrow would find the panel closed, and open it again.
         WM_MOUSEACTIVATE if kind == 0 || kind == 1 => MA_NOACTIVATE as LRESULT,
+        WM_MOUSEMOVE..=WM_MBUTTONDBLCLK
+            if (kind == 0 || kind == tray::PANEL) && tray::mouse(h, kind, m, l) =>
+        {
+            0
+        }
+        WM_ACTIVATE if kind == tray::PANEL && (w & 0xffff) == 0 => {
+            tray::close_panel(h);
+            0
+        }
+        WM_LBUTTONUP | WM_RBUTTONUP if kind == tray::BALLOON => {
+            tray::click_balloon(h, m == WM_LBUTTONUP);
+            0
+        }
         m if m == WM_APP + 40 && kind == 0 => {
             if let Some(app) = APP.get() {
                 if let Ok(mut a) = app.lock() {
@@ -2507,6 +2522,7 @@ unsafe extern "system" fn wnd(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                                 InvalidateRect(a.capture_panel as HWND, null(), 0);
                             }
                         }
+                        tray::tick(&a);
                         if a.notice != 0 && a.notice_time.elapsed() > Duration::from_secs(4) {
                             DestroyWindow(a.notice as HWND);
                             a.notice = 0;
@@ -2548,6 +2564,7 @@ unsafe extern "system" fn wnd(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                                 *last = Instant::now();
                             }
                         }
+                        tray::hover(&a);
                         if !a.bar_hidden {
                             hover_preview(&mut a);
                         }
@@ -4168,14 +4185,11 @@ unsafe fn close_panel(handle: HWND) {
     });
 }
 unsafe fn create(kind: isize, x: i32, y: i32, w: i32, h: i32, top: bool) -> HWND {
+    let passive = [4, 5, 8, 10, 11, 15, tray::TIP, tray::BALLOON].contains(&kind);
     let ex = WS_EX_TOOLWINDOW
         | if kind == 14 { WS_EX_LAYERED } else { 0 }
         | if top { WS_EX_TOPMOST } else { 0 }
-        | if kind == 5 || kind == 4 || kind == 8 || kind == 10 || kind == 11 || kind == 15 {
-            WS_EX_NOACTIVATE
-        } else {
-            0
-        };
+        | if passive { WS_EX_NOACTIVATE } else { 0 };
     let animated =
         kind == 2 || kind == 3 || kind == 12 || (kind == 13 && MAC_BAR.load(Ordering::Relaxed));
     let mac_motion = animated && MAC_BAR.load(Ordering::Relaxed);
@@ -4205,27 +4219,17 @@ unsafe fn create(kind: isize, x: i32, y: i32, w: i32, h: i32, top: bool) -> HWND
     if handle.is_null() {
         return handle;
     }
-    if kind == 8
-        || kind == 9
-        || kind == 10
-        || kind == 12
-        || kind == 13
-        || kind == 15
-        || kind == 16
-        || kind == 17
-    {
-        let region = CreateRoundRectRgn(0, 0, px(w) + 1, px(h) + 1, px(42), px(42));
+    let corner = match kind {
+        8 | 9 | 10 | 12 | 13 | 15 | 16 | 17 => 42,
+        tray::PANEL | tray::TIP | tray::BALLOON => 16,
+        _ => 0,
+    };
+    if corner > 0 {
+        let region = CreateRoundRectRgn(0, 0, px(w) + 1, px(h) + 1, px(corner), px(corner));
         SetWindowRgn(handle, region, 1);
     }
     SetWindowLongPtrW(handle, GWLP_USERDATA, kind);
-    ShowWindow(
-        handle,
-        if kind == 5 || kind == 4 || kind == 8 || kind == 10 || kind == 11 || kind == 15 {
-            SW_SHOWNOACTIVATE
-        } else {
-            SW_SHOW
-        },
-    );
+    ShowWindow(handle, if passive { SW_SHOWNOACTIVATE } else { SW_SHOW });
     if animated {
         let window_id = handle as isize;
         std::thread::spawn(move || unsafe {
@@ -4692,6 +4696,7 @@ fn main() {
             0,
         );
         watch::start(desk);
+        tray::start();
         SetTimer(bar, 1, 500, None);
         SetTimer(bar, 2, 25, None);
         let mut msg: MSG = zeroed();
