@@ -147,7 +147,7 @@ try {
         if ($dialog.ShowDialog() -eq 'OK') { $folder.Text = $dialog.SelectedPath }
     })
     $form.Controls.Add($browse)
-    Add-Label 'Hava durumu şehri (boş bırakılırsa otomatik)' 20 170 520 24 | Out-Null
+    Add-Label 'Hava durumu şehri (boş bırakılırsa kapalı)' 20 170 520 24 | Out-Null
     $city = New-Object System.Windows.Forms.TextBox
     $city.SetBounds(20,196,500,26)
     $form.Controls.Add($city)

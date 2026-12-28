@@ -41,7 +41,7 @@ This live demo shows the internet status icon in the Windows taskbar. Select it 
 | Network | Internet status in the Windows taskbar, with shortcuts to Windows network and Wi-Fi settings |
 | Task Manager | Processes, resource usage, and performance graphs |
 | Screen capture | Screenshot selection and recording tools |
-| Calendar and weather | Windows local time and location-based weather |
+| Calendar and weather | Windows local time and weather for the chosen city |
 | Language | English by default, with Turkish available in Settings |
 
 ## Installation
@@ -54,7 +54,7 @@ This live demo shows the internet status icon in the Windows taskbar. Select it 
 
 The single-file installer installs for the current user. The default folder is `%LOCALAPPDATA%\Programs\RustShell`. It creates a Start shortcut and optionally a desktop shortcut. Uninstall through Windows Installed apps.
 
-The clock follows the Windows time zone. If no city is supplied, the weather service estimates the location from the IP address. Weather requires internet access. Settings live under `%LOCALAPPDATA%\RustShell`.
+The clock follows the Windows time zone. Weather requires internet access and is only requested once a city is chosen, in the installer or in the desktop menu. Settings live under `%LOCALAPPDATA%\RustShell`.
 
 The installer is unsigned, so Windows SmartScreen may display a warning. Verify the download using the release's `SHA256SUMS.txt`.
 

@@ -141,6 +141,10 @@ pub fn tr(s: &str) -> Cow<'_, str> {
         "Karlı" => "Snowy",
         "Yağmurlu" => "Rainy",
         "Çevrimdışı" => "Offline",
+        "Şehir seçin" => "Choose a city",
+        "Şehir · boş bırakılırsa hava durumu kapalı" => {
+            "City · leave blank to turn weather off"
+        }
         "Yükleniyor…" => "Loading…",
         "Ocak" => "January",
         "Şubat" => "February",

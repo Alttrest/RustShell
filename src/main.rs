@@ -517,7 +517,7 @@ impl App {
                 c.glyph(r(w - 40, 12, 28, 28), "\u{e8bb}", 16, INK);
                 c.text(
                     r(20, 48, w - 40, 22),
-                    "Şehir · boş bırakılırsa otomatik",
+                    "Şehir · boş bırakılırsa hava durumu kapalı",
                     12,
                     400,
                     SUB,
@@ -526,7 +526,7 @@ impl App {
                 c.input(
                     r(26, 74, w - 52, 34),
                     &self.weather_city_edit,
-                    "Otomatik konum",
+                    "Şehir seçin",
                     14,
                     true,
                 );
@@ -1799,8 +1799,11 @@ unsafe fn save_weather_settings(a: &mut App, h: HWND) {
         Ok(()) => {
             a.weather_panel = 0;
             DestroyWindow(h);
-            if a.desk != 0 {
-                InvalidateRect(a.desk as HWND, null(), 0);
+            a.effects.clear_frame();
+            for id in [a.desk, a.bar, a.widget.hwnd] {
+                if id != 0 {
+                    InvalidateRect(id as HWND, null(), 0);
+                }
             }
         }
         Err(e) => {
