@@ -42,6 +42,7 @@ mod tasks;
 mod theme;
 mod thumbnail;
 mod ui;
+mod watch;
 mod weather;
 mod widget;
 mod workarea;
@@ -1850,6 +1851,22 @@ unsafe fn show_desktop_widget(a: &mut App, mode: u8) {
     }
     a.widget.save();
 }
+/// Reads the desktop again, with the same icons selected. Returns whether something changed.
+fn reload_desktop(a: &mut App) -> bool {
+    let mut items = read_desktop(a.prefs.show_ext);
+    sort_desktop(&mut items, a.prefs.desktop_sort);
+    if items == a.desktop {
+        return false;
+    }
+    let old = std::mem::replace(&mut a.desktop, items);
+    let now = |i: &usize| {
+        let target = &old.get(*i)?.target;
+        a.desktop.iter().position(|item| item.target == *target)
+    };
+    a.selected = a.selected.iter().filter_map(now).collect();
+    a.selection = a.selection.as_ref().and_then(now);
+    true
+}
 unsafe fn desktop_context(a: &mut App, h: HWND, x: i32, y: i32) {
     let (sw, sh) = screen();
     let hit = if a.prefs.hide_desktop_icons {
@@ -2002,8 +2019,7 @@ unsafe fn desktop_context(a: &mut App, h: HWND, x: i32, y: i32) {
             }
         }
         2 => {
-            a.desktop = read_desktop(a.prefs.show_ext);
-            sort_desktop(&mut a.desktop, a.prefs.desktop_sort);
+            reload_desktop(a);
         }
         3 => {
             shell_open("ms-settings:display", "", "");
@@ -2028,8 +2044,7 @@ unsafe fn desktop_context(a: &mut App, h: HWND, x: i32, y: i32) {
                 .filter_map(|i| a.desktop.get(*i).cloned())
                 .collect();
             recycle(&items);
-            a.desktop = read_desktop(a.prefs.show_ext);
-            a.selected.clear();
+            reload_desktop(a);
         }
         7 => {
             if let Some(old) = a.undo_desktop.take() {
@@ -2109,7 +2124,7 @@ unsafe fn desktop_context(a: &mut App, h: HWND, x: i32, y: i32) {
                     }
                 }
             }
-            a.desktop = read_desktop(a.prefs.show_ext);
+            reload_desktop(a);
         }
         _ => (),
     }
@@ -2459,6 +2474,14 @@ unsafe extern "system" fn wnd(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
             0
         }
         WM_ERASEBKGND => 1,
+        watch::CHANGED if kind == 1 => {
+            watch::received(h, w, l);
+            0
+        }
+        WM_TIMER if kind == 1 && w == watch::TIMER => {
+            watch::refresh(h);
+            0
+        }
         WM_TIMER => {
             if kind == 0 && w == 1 {
                 switcher::update_game_guard();
@@ -3737,9 +3760,7 @@ unsafe extern "system" fn wnd(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                         DestroyWindow(h);
                         match row {
                             0 => {
-                                a.desktop = read_desktop(a.prefs.show_ext);
-                                let sort = a.prefs.desktop_sort;
-                                sort_desktop(&mut a.desktop, sort);
+                                reload_desktop(&mut a);
                                 InvalidateRect(desk, null(), 0);
                             }
                             1 => {
@@ -3761,7 +3782,7 @@ unsafe extern "system" fn wnd(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                                         }
                                     }
                                 }
-                                a.desktop = read_desktop(a.prefs.show_ext);
+                                reload_desktop(&mut a);
                                 InvalidateRect(desk, null(), 0);
                             }
                             2 => {
@@ -4671,6 +4692,7 @@ fn main() {
             GetModuleHandleW(null()),
             0,
         );
+        watch::start(desk);
         SetTimer(bar, 1, 500, None);
         SetTimer(bar, 2, 25, None);
         let mut msg: MSG = zeroed();
