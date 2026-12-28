@@ -24,7 +24,8 @@ fn resource_compiler() -> Option<PathBuf> {
 }
 fn main() {
     println!("cargo:rerun-if-changed=assets/rustshell.ico");
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+    // rc.exe comes with the Windows SDK, as MSVC does. The GNU toolchain builds without an icon.
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
         return;
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
