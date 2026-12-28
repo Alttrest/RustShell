@@ -120,6 +120,16 @@ impl Preferences {
         }
         prefs
     }
+    /// Side of the desktop icons.
+    pub fn icon_size(&self) -> i32 {
+        if self.large_desktop_icons {
+            58
+        } else if self.small {
+            32
+        } else {
+            40
+        }
+    }
     pub fn save(&self) {
         let p = settings_file();
         let _ = fs::create_dir_all(p.parent().unwrap());
@@ -168,7 +178,7 @@ impl Item {
         }
     }
 }
-fn label(p: &Path, show_ext: bool) -> String {
+pub fn label(p: &Path, show_ext: bool) -> String {
     let ext = p
         .extension()
         .unwrap_or_default()

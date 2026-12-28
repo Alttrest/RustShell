@@ -25,6 +25,7 @@ mod audio;
 mod calendar;
 mod desktop_menu;
 mod effects;
+mod files;
 mod glass;
 mod graphics;
 mod icons;
@@ -35,6 +36,7 @@ mod network;
 mod platform;
 mod processes;
 mod recording;
+mod rename;
 mod settings_view;
 mod snipping;
 mod switcher;
@@ -953,13 +955,7 @@ impl App {
         } else {
             desktop_pos(&self.desktop, &self.prefs, w, h)
         };
-        let size = if self.prefs.large_desktop_icons {
-            58
-        } else if self.prefs.small {
-            32
-        } else {
-            40
-        };
+        let size = self.prefs.icon_size();
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         (w, h, px(w), px(h), size, self.prefs.hide_desktop_icons).hash(&mut hash);
         self.wallpaper
@@ -1834,9 +1830,8 @@ unsafe fn save_weather_settings(a: &mut App, h: HWND) {
         }
     }
 }
-/// Gives the desktop the keyboard, but keeps it behind every window.
-unsafe fn activate_desktop(h: HWND) {
-    SetForegroundWindow(h);
+/// Keeps the desktop behind every window.
+unsafe fn send_desktop_back(h: HWND) {
     SetWindowPos(
         h,
         HWND_BOTTOM,
@@ -1846,6 +1841,11 @@ unsafe fn activate_desktop(h: HWND) {
         0,
         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
     );
+}
+/// Gives the desktop the keyboard, but keeps it behind every window.
+unsafe fn activate_desktop(h: HWND) {
+    SetForegroundWindow(h);
+    send_desktop_back(h);
 }
 unsafe fn show_desktop_menu(a: &mut App, x: i32, y: i32) {
     if a.desktop_menu.hwnd != 0 {
@@ -1888,6 +1888,17 @@ unsafe fn show_desktop_widget(a: &mut App, mode: u8) {
         }
     }
     a.widget.save();
+}
+unsafe fn rename_icon(a: &App, h: HWND, i: usize) {
+    let (sw, sh) = screen();
+    let spots = desktop_pos(&a.desktop, &a.prefs, sw, sh);
+    if let (Some(item), Some(b)) = (a.desktop.get(i), spots.get(i)) {
+        if is_bin(item) {
+            return;
+        }
+        let top = b.y + a.prefs.icon_size() + 18;
+        rename::start(h, item, r(b.x, top, b.w, 22));
+    }
 }
 /// Reads the desktop again, with the same icons selected. Returns whether something changed.
 fn reload_desktop(a: &mut App) -> bool {
@@ -1937,7 +1948,8 @@ fn icon_at(a: &App, x: i32, y: i32) -> Option<usize> {
         .iter()
         .position(|b| b.has(x, y))
 }
-unsafe fn desktop_context(a: &mut App, h: HWND, x: i32, y: i32) {
+/// Selects the icon at that point, or none.
+fn pick_for_menu(a: &mut App, x: i32, y: i32) -> Option<usize> {
     let hit = icon_at(a, x, y);
     if let Some(i) = hit {
         if !a.selected.contains(&i) {
@@ -1948,6 +1960,10 @@ unsafe fn desktop_context(a: &mut App, h: HWND, x: i32, y: i32) {
         a.selected.clear();
         a.selection = None;
     }
+    hit
+}
+unsafe fn desktop_context(a: &mut App, h: HWND, x: i32, y: i32) {
+    let hit = pick_for_menu(a, x, y);
     let menu = CreatePopupMenu();
     let view = CreatePopupMenu();
     let sort = CreatePopupMenu();
@@ -1996,6 +2012,8 @@ unsafe fn desktop_context(a: &mut App, h: HWND, x: i32, y: i32) {
             wide("Sıralama ölçütü").as_ptr(),
         );
         AppendMenuW(menu, MF_STRING, 2, wide("Yenile").as_ptr());
+        let state = if files::can_paste() { 0 } else { MF_GRAYED };
+        AppendMenuW(menu, MF_STRING | state, 25, ui::wide("Yapıştır").as_ptr());
         if a.undo_desktop.is_some() {
             AppendMenuW(menu, MF_STRING, 7, wide("Taşımayı geri al").as_ptr());
         }
@@ -2058,13 +2076,28 @@ unsafe fn desktop_context(a: &mut App, h: HWND, x: i32, y: i32) {
             let label = ui::wide("Geri Dönüşüm Kutusunu Boşalt");
             AppendMenuW(menu, MF_STRING | state, 10, label.as_ptr());
         } else {
-            AppendMenuW(menu, MF_STRING, 5, wide("Yolları kopyala").as_ptr());
+            let single = a.selected.len() == 1;
+            let is_folder = hit.is_some_and(|i| a.desktop[i].folder);
+            AppendMenuW(menu, MF_SEPARATOR, 0, null());
+            AppendMenuW(menu, MF_STRING, 17, ui::wide("Kes").as_ptr());
+            AppendMenuW(menu, MF_STRING, 18, ui::wide("Kopyala").as_ptr());
+            if single && is_folder && files::can_paste() {
+                AppendMenuW(menu, MF_STRING, 25, ui::wide("Yapıştır").as_ptr());
+            }
+            AppendMenuW(menu, MF_STRING, 5, ui::wide("Yolları kopyala").as_ptr());
+            AppendMenuW(menu, MF_SEPARATOR, 0, null());
+            AppendMenuW(menu, MF_STRING, 19, ui::wide("Sıkıştır").as_ptr());
+            AppendMenuW(menu, MF_STRING, 20, ui::wide("Kısayol oluştur").as_ptr());
             AppendMenuW(
                 menu,
                 MF_STRING,
                 6,
-                wide("Geri dönüşüm kutusuna taşı").as_ptr(),
+                ui::wide("Geri dönüşüm kutusuna taşı").as_ptr(),
             );
+            if single {
+                AppendMenuW(menu, MF_STRING, 16, ui::wide("Yeniden adlandır").as_ptr());
+                AppendMenuW(menu, MF_STRING, 24, ui::wide("Özellikler").as_ptr());
+            }
         }
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
@@ -2100,6 +2133,41 @@ unsafe fn desktop_context(a: &mut App, h: HWND, x: i32, y: i32) {
         5 => copy_selected_paths(a, h),
         6 => delete_selected(a),
         10 => watch::empty_bin(h),
+        16 => {
+            if let Some(i) = hit {
+                rename_icon(a, h, i);
+            }
+        }
+        17 | 18 => files::copy(h, &selected_paths(a), cmd == 17),
+        19 => {
+            // The one under the pointer gives its name.
+            let mut paths = selected_paths(a);
+            if let Some(at) = hit.and_then(|i| paths.iter().position(|p| *p == a.desktop[i].target))
+            {
+                paths.swap(0, at);
+            }
+            files::compress(paths);
+        }
+        20 => {
+            for path in selected_paths(a) {
+                if let Err(e) = files::shortcut(&path) {
+                    message(&e);
+                }
+            }
+            reload_desktop(a);
+        }
+        24 => {
+            if let Some(i) = hit {
+                files::properties(h, &a.desktop[i].target);
+            }
+        }
+        25 => {
+            let folder = match hit {
+                Some(i) => a.desktop[i].target.clone(),
+                None => desktop_dir(),
+            };
+            files::paste(h, &folder);
+        }
         7 => {
             if let Some(old) = a.undo_desktop.take() {
                 a.prefs.desk = old;
@@ -3659,8 +3727,18 @@ unsafe extern "system" fn wnd(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                         a.selected = (0..a.desktop.len()).collect();
                         InvalidateRect(h, null(), 0);
                     }
-                    if GetAsyncKeyState(VK_CONTROL as i32) < 0 && w == 67 {
-                        copy_selected_paths(&a, h);
+                    if GetAsyncKeyState(VK_CONTROL as i32) < 0 {
+                        match w as u8 {
+                            b'C' | b'X' => files::copy(h, &selected_paths(&a), w == 88),
+                            b'V' => files::paste(h, &desktop_dir()),
+                            _ => (),
+                        }
+                    }
+                    if w == VK_DELETE as usize && !a.selected.is_empty() {
+                        delete_selected(&a);
+                    }
+                    if w == VK_F2 as usize && a.selected.len() == 1 {
+                        rename_icon(&a, h, a.selected[0]);
                     }
                     if w == 27 {
                         a.drag = None;
@@ -3725,7 +3803,33 @@ unsafe extern "system" fn wnd(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
             }
             0
         }
+        rename::DONE if kind == 1 => {
+            if let Some(app) = APP.get() {
+                let Ok(mut a) = app.try_lock() else {
+                    PostMessageW(h, rename::DONE, 0, 0);
+                    return 0;
+                };
+                let result = rename::apply(a.prefs.show_ext);
+                if let Ok(Some((before, after))) = &result {
+                    // It stays where it was.
+                    if let Some(place) = a.prefs.desk.remove(before) {
+                        a.prefs.desk.insert(after.clone(), place);
+                        a.prefs.save();
+                    }
+                    reload_desktop(&mut a);
+                    a.selection = a.desktop.iter().position(|it| it.target == *after);
+                    a.selected = a.selection.into_iter().collect();
+                }
+                drop(a);
+                InvalidateRect(h, null(), 0);
+                if let Err(e) = result {
+                    message(&e);
+                }
+            }
+            0
+        }
         WM_RBUTTONDOWN if kind == 1 => {
+            rename::close(true);
             PostMessageW(h, WM_APP + 51, 0, l);
             0
         }
@@ -3733,14 +3837,21 @@ unsafe extern "system" fn wnd(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
             let x = dip((l as u32 & 65535) as i16 as i32);
             let y = dip(((l as u32 >> 16) & 65535) as i16 as i32);
             if let Some(app) = APP.get() {
-                if let Ok(mut a) = app.try_lock() {
-                    if icon_at(&a, x, y).is_some_and(|i| is_bin(&a.desktop[i])) {
-                        desktop_context(&mut a, h, x, y);
-                    } else {
-                        show_desktop_menu(&mut a, x, y);
-                    }
-                } else {
+                let Ok(mut a) = app.try_lock() else {
                     PostMessageW(h, WM_APP + 51, 0, l);
+                    return 0;
+                };
+                if icon_at(&a, x, y).is_none() {
+                    show_desktop_menu(&mut a, x, y);
+                    return 0;
+                }
+                pick_for_menu(&mut a, x, y);
+                drop(a);
+                // Nothing is painted while the menu is open.
+                InvalidateRect(h, null(), 0);
+                UpdateWindow(h);
+                if let Ok(mut a) = app.try_lock() {
+                    desktop_context(&mut a, h, x, y);
                 }
             }
             0

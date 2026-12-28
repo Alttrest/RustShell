@@ -41,6 +41,27 @@ impl R {
         }
     }
 }
+/// The font of the texts, for the controls of Windows.
+pub fn text_font(sz: i32) -> HFONT {
+    unsafe {
+        CreateFontW(
+            -px(sz),
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET as u32,
+            OUT_DEFAULT_PRECIS as u32,
+            CLIP_DEFAULT_PRECIS as u32,
+            CLEARTYPE_QUALITY as u32,
+            DEFAULT_PITCH as u32,
+            wide(FACE).as_ptr(),
+        )
+    }
+}
 pub fn px(n: i32) -> i32 {
     ((n as f32) * scale()).round() as i32
 }
