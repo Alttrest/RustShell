@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 #[serde(default)]
 pub struct Options {
     pub mac_bar: bool,
+    pub bar: bar::Choices,
     pub grouped: bool,
     pub active_monitor: bool,
     pub minimal: bool,
@@ -15,6 +16,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             mac_bar: false,
+            bar: bar::Choices::default(),
             grouped: false,
             active_monitor: false,
             minimal: false,
@@ -57,6 +59,74 @@ impl Options {
         sw.theme.blur = if self.minimal { 0 } else { 3 };
     }
 }
+/// The tab of the taskbar.
+pub const BAR_TAB: usize = 3;
+/// Where the panel of a tab starts.
+const PANEL: i32 = 205;
+const QUESTIONS: i32 = 6;
+
+/// The two styles, side by side.
+fn style_part(i: usize, w: i32) -> R {
+    let width = (w - PANEL - 18 - 32 - 8) / 2;
+    r(PANEL + 16 + i as i32 * (width + 8), 114, width, 32)
+}
+/// A row under the styles. In a low window they are closer.
+fn row(i: i32, h: i32) -> (i32, i32) {
+    const FIRST: i32 = 160;
+    const ROWS: i32 = QUESTIONS + 3;
+    let step = ((h - 18 - 6 - FIRST) / ROWS).min(34);
+    (FIRST + i * step, step - 4)
+}
+fn question_labels(bar: &bar::Choices, h: i32) -> Vec<(R, &'static str)> {
+    let place = |i: usize| {
+        let (y, height) = row(i as i32, h);
+        r(PANEL + 22, y, 164, height)
+    };
+    let questions = bar.questions().into_iter().enumerate();
+    questions.map(|(i, (label, _))| (place(i), label)).collect()
+}
+/// What can be clicked, and whether it is a switch.
+fn bar_parts(bar: &bar::Choices, w: i32, h: i32) -> Vec<(R, bar::Choice, bool)> {
+    const GAP: i32 = 6;
+    let end = w - 18 - 16;
+    let mut parts = Vec::new();
+    for (i, (_, answers)) in bar.questions().into_iter().enumerate() {
+        let (y, height) = row(i as i32, h);
+        let start = PANEL + 190;
+        let step = (end + GAP - start) / answers.len() as i32;
+        for (n, answer) in answers.into_iter().enumerate() {
+            let place = r(start + n as i32 * step, y, step - GAP, height);
+            parts.push((place, answer, false));
+        }
+    }
+    let half = (end - PANEL - 16 - GAP) / 2;
+    for (i, switch) in bar.switches().into_iter().enumerate() {
+        let i = i as i32;
+        let (y, height) = row(QUESTIONS + i / 2, h);
+        let x = PANEL + 16 + i % 2 * (half + GAP);
+        parts.push((r(x, y, half, height), switch, true));
+    }
+    parts
+}
+fn paint_answer(c: &mut Surface, b: R, label: &str, is_on: bool) {
+    c.round(b, b.h / 2, if is_on { 0xcfe2ff } else { 0xf0f3f8 });
+    c.center(b, label, 12, if is_on { 600 } else { 400 }, INK);
+}
+fn paint_switch(c: &mut Surface, b: R, choice: &bar::Choice) {
+    let is_enabled = choice.then.is_some();
+    c.round(b, 12, 0xf0f3f8);
+    let ink = if is_enabled { INK } else { 0xa6afbf };
+    c.text(r(b.x + 10, b.y, b.w - 58, b.h), choice.label, 12, 400, ink);
+    let track = r(b.x + b.w - 44, b.y + (b.h - 20) / 2, 34, 20);
+    let color = match (is_enabled, choice.is_on) {
+        (false, _) => 0xd5dae4,
+        (true, true) => BLUE,
+        (true, false) => 0xa6afbf,
+    };
+    c.round(track, 10, color);
+    let at = if choice.is_on { 17 } else { 3 };
+    c.round(r(track.x + at, track.y + 3, 14, 14), 7, WHITE);
+}
 pub struct Settings {
     pub hwnd: isize,
     pub tab: usize,
@@ -98,35 +168,23 @@ impl Settings {
         c.round(r(x, 58, width, h - 76), 20, WHITE);
         let title = ["Genel", "Alt+Tab", "Yazılım güncelleme", "Alt çubuk"][self.tab];
         c.text(r(x + 16, 72, width - 32, 36), title, 21, 600, INK);
-        if self.tab == 3 {
-            c.text(
-                r(x + 16, 115, width - 32, 36),
-                "Alt çubuk görünümünü seç",
-                14,
-                400,
-                SUB,
-            );
+        if self.tab == BAR_TAB {
             for (i, label) in ["Mac tarzı Dock", "Windows (mevcut)"].iter().enumerate() {
-                let y = 160 + i as i32 * 62;
-                let selected = if i == 0 {
-                    self.options.mac_bar
+                let is_on = self.options.mac_bar == (i == 0);
+                paint_answer(c, style_part(i, w), label, is_on);
+            }
+            if self.options.mac_bar {
+                return;
+            }
+            for (place, label) in question_labels(&self.options.bar, h) {
+                c.text(place, label, 13, 500, INK);
+            }
+            for (place, choice, is_switch) in bar_parts(&self.options.bar, w, h) {
+                if is_switch {
+                    paint_switch(c, place, &choice);
                 } else {
-                    !self.options.mac_bar
-                };
-                c.round(
-                    r(x + 16, y, width - 32, 50),
-                    16,
-                    if selected { 0xcfe2ff } else { 0xe8edf5 },
-                );
-                c.round(
-                    r(x + 28, y + 14, 22, 22),
-                    11,
-                    if selected { BLUE } else { 0xaab5c5 },
-                );
-                if selected {
-                    c.round(r(x + 34, y + 20, 10, 10), 5, WHITE);
+                    paint_answer(c, place, choice.label, choice.is_on);
                 }
-                c.text(r(x + 62, y, width - 90, 50), label, 15, 500, INK);
             }
             return;
         }
@@ -206,7 +264,7 @@ impl Settings {
             c.round(r(x + width - 47, 237, 18, 18), 9, WHITE);
         }
     }
-    pub fn click(&mut self, x: i32, y: i32, w: i32) -> bool {
+    pub fn click(&mut self, x: i32, y: i32, w: i32, h: i32) -> bool {
         if (14..188).contains(&x) && (60..240).contains(&y) {
             let tab = ((y - 60) / 45) as usize;
             if tab < 4 {
@@ -223,8 +281,18 @@ impl Settings {
             self.options.save();
             return true;
         }
-        if self.tab == 3 && (160..272).contains(&y) {
-            self.options.mac_bar = y < 216;
+        if self.tab == BAR_TAB {
+            if let Some(i) = (0..2).find(|i| style_part(*i, w).has(x, y)) {
+                self.options.mac_bar = i == 0;
+            } else {
+                let parts = bar_parts(&self.options.bar, w, h);
+                let clicked = parts.into_iter().find(|(place, ..)| place.has(x, y));
+                let chosen = clicked.and_then(|(_, choice, _)| choice.then);
+                match chosen {
+                    Some(then) if !self.options.mac_bar => self.options.bar = then,
+                    _ => return false,
+                }
+            }
             self.options.save();
             return true;
         }
@@ -253,5 +321,41 @@ impl Settings {
             return true;
         }
         false
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn overlap(a: R, b: R) -> bool {
+        a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+    }
+    #[test]
+    fn the_choices_of_the_taskbar_fit() {
+        let bar = bar::Choices::default();
+        for (w, h) in [(800, 500), (768, 500), (651, 448), (800, 416)] {
+            let mut places: Vec<R> = (0..2).map(|i| style_part(i, w)).collect();
+            places.extend(question_labels(&bar, h).into_iter().map(|(b, _)| b));
+            places.extend(bar_parts(&bar, w, h).into_iter().map(|(b, ..)| b));
+            for (i, b) in places.iter().enumerate() {
+                assert!(b.x >= PANEL && b.x + b.w <= w - 18 && b.y + b.h <= h - 18);
+                assert!(b.w > 0 && b.h >= 20);
+                assert!(places[i + 1..].iter().all(|other| !overlap(*b, *other)));
+            }
+        }
+    }
+    #[test]
+    fn a_choice_is_on_once_it_is_clicked() {
+        let bar = bar::Choices::default();
+        for (question, (label, answers)) in bar.questions().into_iter().enumerate() {
+            assert_eq!(answers.iter().filter(|a| a.is_on).count(), 1, "{label}");
+            for (i, answer) in answers.iter().enumerate() {
+                let then = answer.then.unwrap().questions();
+                assert!(then[question].1[i].is_on, "{label} {}", answer.label);
+            }
+        }
+        for (i, switch) in bar.switches().into_iter().enumerate() {
+            let then = switch.then.unwrap().switches();
+            assert_ne!(then[i].is_on, switch.is_on, "{}", switch.label);
+        }
     }
 }
