@@ -6,6 +6,7 @@ use std::fs;
 use std::os::windows::fs::MetadataExt;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_LOCAL_SERVER};
 use windows::Win32::UI::Shell as ws;
 pub fn local() -> PathBuf {
@@ -189,6 +190,19 @@ pub fn fold(s: &str) -> String {
         .replace('ş', "s")
         .replace('ğ', "g")
 }
+/// The Recycle Bin is on the desktop, but not in its folder.
+const BIN: &str = "shell:RecycleBinFolder";
+pub static BIN_FULL: AtomicBool = AtomicBool::new(false);
+/// The paths its icon goes by, empty and full.
+pub const BIN_ICONS: [&str; 2] = ["recycler:empty", "recycler:full"];
+pub fn is_bin(item: &Item) -> bool {
+    item.target == BIN
+}
+fn bin_item() -> Item {
+    let mut item = Item::new("Geri Dönüşüm Kutusu", BIN);
+    item.icon.path = BIN_ICONS[BIN_FULL.load(Ordering::Relaxed) as usize].into();
+    item
+}
 pub fn read_desktop(show_ext: bool) -> Vec<Item> {
     let mut items = Vec::new();
     for folder in [desktop_dir(), known(&FOLDERID_PublicDesktop)] {
@@ -210,7 +224,8 @@ pub fn read_desktop(show_ext: bool) -> Vec<Item> {
             items.push(item);
         }
     }
-    items.sort_by_key(|it| (!it.folder, fold(&it.name)));
+    items.push(bin_item());
+    items.sort_by_key(|it| (!is_bin(it), !it.folder, fold(&it.name)));
     items
 }
 pub fn desktop_pos(items: &[Item], prefs: &Preferences, w: i32, h: i32) -> Vec<R> {
@@ -314,6 +329,7 @@ pub fn sort_desktop(items: &mut [Item], mode: u8) {
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map_or(0, |d| d.as_secs());
         (
+            !is_bin(it),
             !it.folder,
             match mode {
                 1 => size,
@@ -534,7 +550,7 @@ pub fn shell_open(path: &str, args: &str, verb: &str) -> bool {
 }
 pub fn launch(item: &Item) -> bool {
     let target = &item.target;
-    if item.folder || Path::new(target).is_dir() {
+    if item.folder || Path::new(target).is_dir() || (is_bin(item) && use_arke()) {
         return arke_folder(target);
     }
     if target.eq_ignore_ascii_case(&arke()) {
@@ -679,6 +695,18 @@ mod tests {
             results("gorev", &[Item::new("Görev Yöneticisi", "x")], &[], &[]).len(),
             1
         );
+    }
+    #[test]
+    fn the_recycle_bin_goes_first() {
+        for mode in 0..3 {
+            let mut items = vec![
+                Item::dir("A", "no such folder".into()),
+                Item::new("B", "no such file"),
+                bin_item(),
+            ];
+            sort_desktop(&mut items, mode);
+            assert!(is_bin(&items[0]), "{mode}");
+        }
     }
     #[test]
     fn grid_collisions() {
