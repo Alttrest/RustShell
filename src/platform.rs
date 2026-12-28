@@ -503,9 +503,9 @@ pub fn results(query: &str, apps: &[Item], desktop: &[Item], quick: &[Item]) -> 
     let mut seen = HashSet::new();
     for a in quick.iter().chain(apps).chain(desktop) {
         let n = fold(&a.name);
-        let english_name = fold(&ui::tr(&a.name));
+        let translated = fold(&ui::tr(&a.name));
         if (q.split_whitespace().all(|word| n.contains(word))
-            || q.split_whitespace().all(|word| english_name.contains(word)))
+            || q.split_whitespace().all(|word| translated.contains(word)))
             && seen.insert(n.clone())
         {
             let rank = if n == q {

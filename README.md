@@ -42,7 +42,7 @@ This live demo shows the internet status icon in the Windows taskbar. Select it 
 | Task Manager | Processes, resource usage, and performance graphs |
 | Screen capture | Screenshot selection and recording tools |
 | Calendar and weather | Windows local time and location-based weather |
-| Language | English by default, with Turkish available in Settings |
+| Language | English by default, with Turkish and Spanish available in Settings |
 
 ## Installation
 
@@ -83,6 +83,8 @@ cargo build --release --locked
 cargo test --locked
 & .\installer\build.ps1
 ```
+
+Texts in the source are Turkish, and each translation is a file: `src/en.rs`, `src/es.rs`. To add a language, copy one of them, declare it in `src/main.rs`, and add it to `Language`, `tr`, and the tests in `src/ui.rs`. A test checks that no text is left untranslated.
 
 The installer and SHA-256 checksum are written to `dist/`. The installer embeds the compiled app and setup script and uses Windows Forms for its interface.
 

@@ -212,13 +212,9 @@ pub fn save_as(path: &Path) {
         }
         let video = path.extension().is_some_and(|e| e == "mp4");
         let filter = if video {
-            wide("MP4 video\0*.mp4\0")
+            wide(&format!("{}\0*.mp4\0", ui::tr("MP4 video")))
         } else {
-            wide(if ui::english() {
-                "PNG image\0*.png\0"
-            } else {
-                "PNG görüntüsü\0*.png\0"
-            })
+            wide(&format!("{}\0*.png\0", ui::tr("PNG görüntüsü")))
         };
         let ext = wide(if video { "mp4" } else { "png" });
         let title = ui::wide("Ekran alıntısını farklı kaydet");

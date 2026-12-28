@@ -25,6 +25,8 @@ mod audio;
 mod calendar;
 mod desktop_menu;
 mod effects;
+mod en;
+mod es;
 mod glass;
 mod graphics;
 mod icons;
@@ -1969,7 +1971,7 @@ unsafe fn desktop_context(a: &mut App, h: HWND, x: i32, y: i32) {
             view,
             MF_STRING | if checked { MF_CHECKED } else { 0 },
             id,
-            wide(label).as_ptr(),
+            ui::wide(label).as_ptr(),
         );
     }
     for (id, label) in [(21, "Ad"), (22, "Boyut"), (23, "Değiştirilme tarihi")] {
@@ -1982,49 +1984,49 @@ unsafe fn desktop_context(a: &mut App, h: HWND, x: i32, y: i32) {
                     0
                 },
             id,
-            wide(label).as_ptr(),
+            ui::wide(label).as_ptr(),
         );
     }
-    AppendMenuW(new, MF_STRING, 31, wide("Klasör").as_ptr());
-    AppendMenuW(new, MF_STRING, 32, wide("Metin belgesi").as_ptr());
+    AppendMenuW(new, MF_STRING, 31, ui::wide("Klasör").as_ptr());
+    AppendMenuW(new, MF_STRING, 32, ui::wide("Metin belgesi").as_ptr());
     if hit.is_none() {
-        AppendMenuW(menu, MF_POPUP, view as usize, wide("Görünüm").as_ptr());
+        AppendMenuW(menu, MF_POPUP, view as usize, ui::wide("Görünüm").as_ptr());
         AppendMenuW(
             menu,
             MF_POPUP,
             sort as usize,
-            wide("Sıralama ölçütü").as_ptr(),
+            ui::wide("Sıralama ölçütü").as_ptr(),
         );
-        AppendMenuW(menu, MF_STRING, 2, wide("Yenile").as_ptr());
+        AppendMenuW(menu, MF_STRING, 2, ui::wide("Yenile").as_ptr());
         if a.undo_desktop.is_some() {
-            AppendMenuW(menu, MF_STRING, 7, wide("Taşımayı geri al").as_ptr());
+            AppendMenuW(menu, MF_STRING, 7, ui::wide("Taşımayı geri al").as_ptr());
         }
-        AppendMenuW(menu, MF_POPUP, new as usize, wide("Yeni").as_ptr());
+        AppendMenuW(menu, MF_POPUP, new as usize, ui::wide("Yeni").as_ptr());
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
-        AppendMenuW(menu, MF_STRING, 3, wide("Görüntü ayarları").as_ptr());
-        AppendMenuW(menu, MF_STRING, 8, wide("Kişiselleştir").as_ptr());
-        AppendMenuW(menu, MF_STRING, 9, wide("Terminalde aç").as_ptr());
+        AppendMenuW(menu, MF_STRING, 3, ui::wide("Görüntü ayarları").as_ptr());
+        AppendMenuW(menu, MF_STRING, 8, ui::wide("Kişiselleştir").as_ptr());
+        AppendMenuW(menu, MF_STRING, 9, ui::wide("Terminalde aç").as_ptr());
         let widgets = CreatePopupMenu();
         AppendMenuW(
             widgets,
             MF_STRING | if a.widget.mode == 1 { MF_CHECKED } else { 0 },
             41,
-            wide("Kar animasyonu").as_ptr(),
+            ui::wide("Kar animasyonu").as_ptr(),
         );
         AppendMenuW(
             widgets,
             MF_STRING | if a.widget.mode == 2 { MF_CHECKED } else { 0 },
             42,
-            wide("Hava durumu").as_ptr(),
+            ui::wide("Hava durumu").as_ptr(),
         );
         if a.widget.mode != 0 {
-            AppendMenuW(widgets, MF_STRING, 43, wide("Widget'ı kapat").as_ptr());
+            AppendMenuW(widgets, MF_STRING, 43, ui::wide("Widget'ı kapat").as_ptr());
         }
         AppendMenuW(
             menu,
             MF_POPUP,
             widgets as usize,
-            wide("Masaüstü widget'ı").as_ptr(),
+            ui::wide("Masaüstü widget'ı").as_ptr(),
         );
         let effects = CreatePopupMenu();
         for (id, label) in [
@@ -2038,14 +2040,14 @@ unsafe fn desktop_context(a: &mut App, h: HWND, x: i32, y: i32) {
                 effects,
                 MF_STRING | if a.effects.mode == id { MF_CHECKED } else { 0 },
                 50 + id as usize,
-                wide(label).as_ptr(),
+                ui::wide(label).as_ptr(),
             );
         }
         AppendMenuW(
             menu,
             MF_POPUP,
             effects as usize,
-            wide("Masaüstü hava efektleri").as_ptr(),
+            ui::wide("Masaüstü hava efektleri").as_ptr(),
         );
     } else {
         DestroyMenu(view);
@@ -2058,12 +2060,12 @@ unsafe fn desktop_context(a: &mut App, h: HWND, x: i32, y: i32) {
             let label = ui::wide("Geri Dönüşüm Kutusunu Boşalt");
             AppendMenuW(menu, MF_STRING | state, 10, label.as_ptr());
         } else {
-            AppendMenuW(menu, MF_STRING, 5, wide("Yolları kopyala").as_ptr());
+            AppendMenuW(menu, MF_STRING, 5, ui::wide("Yolları kopyala").as_ptr());
             AppendMenuW(
                 menu,
                 MF_STRING,
                 6,
-                wide("Geri dönüşüm kutusuna taşı").as_ptr(),
+                ui::wide("Geri dönüşüm kutusuna taşı").as_ptr(),
             );
         }
     }
@@ -2145,11 +2147,11 @@ unsafe fn desktop_context(a: &mut App, h: HWND, x: i32, y: i32) {
         31 | 32 => {
             let root = PathBuf::from(desktop_dir());
             for n in 0..1000 {
-                let base = if cmd == 31 {
+                let base = ui::tr(if cmd == 31 {
                     "Yeni klasör"
                 } else {
                     "Yeni metin belgesi"
-                };
+                });
                 let name = if n == 0 {
                     base.to_string()
                 } else {
@@ -2199,7 +2201,7 @@ unsafe fn pin_context(a: &mut App, item: Item, task: Option<isize>, owner: HWND)
         menu,
         MF_STRING,
         1,
-        wide(if pinned {
+        ui::wide(if pinned {
             "Sabitlemeyi kaldır"
         } else {
             "Görev çubuğuna sabitle"
@@ -2207,13 +2209,13 @@ unsafe fn pin_context(a: &mut App, item: Item, task: Option<isize>, owner: HWND)
         .as_ptr(),
     );
     if task.is_some() {
-        AppendMenuW(menu, MF_STRING, 2, wide("Pencereyi kapat").as_ptr());
+        AppendMenuW(menu, MF_STRING, 2, ui::wide("Pencereyi kapat").as_ptr());
     }
     AppendMenuW(
         menu,
         MF_STRING,
         3,
-        wide("Yüklü uygulamaları yönet").as_ptr(),
+        ui::wide("Yüklü uygulamaları yönet").as_ptr(),
     );
     SetForegroundWindow(owner);
     let cmd = TrackPopupMenu(
@@ -2266,9 +2268,9 @@ unsafe fn task_context(a: &mut App, task: isize) {
                 .tasks
                 .iter()
                 .find(|t| t.hwnd == *id)
-                .map(|t| t.title.as_str())
-                .unwrap_or("Pencere");
-            AppendMenuW(menu, MF_STRING, i + 1, wide(title).as_ptr());
+                .map(|t| wide(&t.title))
+                .unwrap_or_else(|| ui::wide("Pencere"));
+            AppendMenuW(menu, MF_STRING, i + 1, title.as_ptr());
         }
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
         AppendMenuW(
@@ -3259,7 +3261,12 @@ unsafe extern "system" fn wnd(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                                         ]
                                     };
                                     for (i, (_, label)) in options.iter().enumerate() {
-                                        AppendMenuW(menu, MF_STRING, i + 1, wide(label).as_ptr());
+                                        AppendMenuW(
+                                            menu,
+                                            MF_STRING,
+                                            i + 1,
+                                            ui::wide(label).as_ptr(),
+                                        );
                                     }
                                     let cmd = TrackPopupMenu(
                                         menu,
@@ -3845,10 +3852,11 @@ unsafe extern "system" fn wnd(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                             1 => {
                                 let root = PathBuf::from(desktop_dir());
                                 for n in 0..1000 {
+                                    let base = ui::tr("Yeni klasör");
                                     let name = if n == 0 {
-                                        "Yeni klasör".to_string()
+                                        base.to_string()
                                     } else {
-                                        format!("Yeni klasör ({n})")
+                                        format!("{base} ({n})")
                                     };
                                     match std::fs::create_dir(root.join(name)) {
                                         Ok(()) => break,
@@ -4533,12 +4541,8 @@ unsafe fn show_network(hwnd: HWND) {
     };
     AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, ui::wide(label).as_ptr());
     if let Some(bars) = state.bars {
-        let signal = if ui::english() {
-            format!("Wi-Fi signal: {}/4", bars.min(4))
-        } else {
-            format!("Wi-Fi sinyali: {}/4", bars.min(4))
-        };
-        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, wide(&signal).as_ptr());
+        let signal = format!("Wi-Fi sinyali: {}/4", bars.min(4));
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, ui::wide(&signal).as_ptr());
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
     AppendMenuW(menu, MF_STRING, 1, ui::wide("Ağ ayarları").as_ptr());
@@ -4696,7 +4700,7 @@ unsafe fn spotlight_demo(windows: bool) {
 }
 fn main() {
     unsafe {
-        ui::set_english(settings_view::Options::load().english);
+        ui::set_language(settings_view::Options::load().language);
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         if std::env::args().any(|a| a == "--spotlight-demo" || a == "--windows-demo") {
             let windows = std::env::args().any(|a| a == "--windows-demo");
