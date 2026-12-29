@@ -35,7 +35,8 @@ impl Calendar {
         if !(0..42).contains(&cell) {
             return None;
         }
-        let offset = self.month.weekday().num_days_from_monday() as i64;
+        let day = self.month.weekday().num_days_from_monday() as i64;
+        let offset = (day - clock::first_day()).rem_euclid(7);
         self.month
             .checked_add_signed(chrono::Duration::days(cell as i64 - offset))
     }
@@ -59,10 +60,9 @@ impl Calendar {
             c.glyph(r(x, 12, 27, 28), g, 13, INK);
         }
         let cell = (w - 28) / 7;
-        for (i, d) in ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"]
-            .iter()
-            .enumerate()
-        {
+        let days = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"];
+        let first = clock::first_day() as usize;
+        for (i, d) in days.iter().cycle().skip(first).take(7).enumerate() {
             c.center(r(14 + i as i32 * cell, 51, cell, 24), d, 12, 600, SUB);
         }
         let today = Local::now().date_naive();
@@ -93,7 +93,7 @@ impl Calendar {
         c.fill(r(16, h - 43, w - 32, 1), 0xcdd3df);
         c.text(
             r(18, h - 39, w - 110, 32),
-            &format!("Bugün · {}", today.format("%d.%m.%Y")),
+            &format!("Bugün · {}", clock::date()),
             13,
             500,
             SUB,

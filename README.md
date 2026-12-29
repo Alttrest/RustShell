@@ -54,7 +54,7 @@ This live demo shows the internet status icon in the Windows taskbar. Select it 
 
 The single-file installer installs for the current user. The default folder is `%LOCALAPPDATA%\Programs\RustShell`. It creates a Start shortcut and optionally a desktop shortcut. Uninstall through Windows Installed apps.
 
-The clock follows the Windows time zone. If no city is supplied, the weather service estimates the location from the IP address. Weather requires internet access. Settings live under `%LOCALAPPDATA%\RustShell`.
+The clock and the calendar follow the time zone and the regional formats of Windows. The clock can be hidden or show the seconds with the same setting as the taskbar of Windows. If no city is supplied, the weather service estimates the location from the IP address. Weather requires internet access. Settings live under `%LOCALAPPDATA%\RustShell`.
 
 The installer is unsigned, so Windows SmartScreen may display a warning. Verify the download using the release's `SHA256SUMS.txt`.
 
