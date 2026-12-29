@@ -198,6 +198,8 @@ struct App {
     saved: Vec<(isize, u32)>,
     last: Instant,
     clock_minute: i64,
+    /// The active window when the bar was last painted.
+    marked: isize,
     desktop_drag_frame: bool,
 }
 impl App {
@@ -300,6 +302,7 @@ impl App {
             saved: Vec::new(),
             last: Instant::now(),
             clock_minute: 0,
+            marked: 0,
             desktop_drag_frame: false,
         }
     }
@@ -880,9 +883,10 @@ impl App {
             c.text(r(start + 77, 11, 130, 26), "Ara", 13, 400, INK);
         }
         let slots = self.slots();
+        self.marked = tasks::foreground();
         for (i, slot) in slots.iter().enumerate() {
             let b = r(start + self.slot_offset() + i as i32 * 44, 4, 42, 42);
-            let active = slot.hwnd.is_some_and(|v| v == tasks::foreground());
+            let active = slot.hwnd == Some(self.marked);
             if active {
                 c.round(b, 18, 0xd6dbe8)
             }
@@ -1469,6 +1473,8 @@ impl App {
         let minute = chrono::Utc::now().timestamp() / 60;
         let clock_changed = self.clock_minute != minute;
         self.clock_minute = minute;
+        // The dock does not mark the active window.
+        let active_changed = !self.settings.options.mac_bar && self.marked != tasks::foreground();
         if self.settings.options.mac_bar && (tasks_changed || icons_changed) {
             self.dock_dirty = true;
         }
@@ -1478,6 +1484,7 @@ impl App {
                     || icons_changed
                     || content_changed
                     || clock_changed
+                    || active_changed
                     || (self.settings.options.mac_bar && self.dock_dirty))
             {
                 if self.settings.options.mac_bar {
@@ -1827,6 +1834,19 @@ unsafe fn save_weather_settings(a: &mut App, h: HWND) {
         }
     }
 }
+/// Gives the desktop the keyboard, but keeps it behind every window.
+unsafe fn activate_desktop(h: HWND) {
+    SetForegroundWindow(h);
+    SetWindowPos(
+        h,
+        HWND_BOTTOM,
+        0,
+        0,
+        0,
+        0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+    );
+}
 unsafe fn show_desktop_menu(a: &mut App, x: i32, y: i32) {
     if a.desktop_menu.hwnd != 0 {
         DestroyWindow(a.desktop_menu.hwnd as HWND);
@@ -2051,7 +2071,7 @@ unsafe fn desktop_context(a: &mut App, h: HWND, x: i32, y: i32) {
     AppendMenuW(menu, MF_STRING, 4, ui::wide("Tümünü seç").as_ptr());
     let mut pt: POINT = zeroed();
     GetCursorPos(&mut pt);
-    SetForegroundWindow(h);
+    activate_desktop(h);
     let cmd = TrackPopupMenu(
         menu,
         TPM_RETURNCMD | TPM_RIGHTBUTTON,
@@ -2316,6 +2336,9 @@ unsafe fn task_context(a: &mut App, task: isize) {
 unsafe extern "system" fn wnd(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let kind = GetWindowLongPtrW(h, GWLP_USERDATA);
     match m {
+        // Activated by a click, the bar would never find active the window to minimize, and the
+        // desktop would cover the others.
+        WM_MOUSEACTIVATE if kind == 0 || kind == 1 => MA_NOACTIVATE as LRESULT,
         m if m == WM_APP + 40 && kind == 0 => {
             if let Some(app) = APP.get() {
                 if let Ok(mut a) = app.lock() {
@@ -2658,7 +2681,13 @@ unsafe extern "system" fn wnd(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                         if let Ok(mut a) = app.try_lock() {
                             let mut point: POINT = zeroed();
                             GetCursorPos(&mut point);
-                            for id in [a.menu, a.popup, a.calendar.hwnd, a.desktop_menu.hwnd] {
+                            for id in [
+                                a.menu,
+                                a.popup,
+                                a.calendar.hwnd,
+                                a.desktop_menu.hwnd,
+                                a.search_window,
+                            ] {
                                 if id == 0 {
                                     continue;
                                 }
@@ -2699,6 +2728,9 @@ unsafe extern "system" fn wnd(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                                     }
                                     if a.calendar.hwnd == id {
                                         a.calendar.hwnd = 0
+                                    }
+                                    if a.search_window == id {
+                                        a.search_window = 0
                                     }
                                 }
                             }
@@ -2938,6 +2970,7 @@ unsafe extern "system" fn wnd(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
             0
         }
         WM_LBUTTONDOWN if kind == 1 => {
+            activate_desktop(h);
             let x = dip((l as u32 & 65535) as i16 as i32);
             let y = dip(((l as u32 >> 16) & 65535) as i16 as i32);
             if let Some(app) = APP.get() {
@@ -3367,6 +3400,7 @@ unsafe extern "system" fn wnd(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                                 {
                                     tasks::switch(t.hwnd, false);
                                 } else {
+                                    SetForegroundWindow(h);
                                     launch_item(Item::new("Arke", arke()));
                                 }
                             } else if x >= sw - 8 {
@@ -3406,6 +3440,8 @@ unsafe extern "system" fn wnd(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                                     } else if let Some(hwnd) = slot.hwnd {
                                         tasks::switch(hwnd, true)
                                     } else {
+                                        // So that Windows lets the program open in front.
+                                        SetForegroundWindow(h);
                                         launch_item(slot.item.clone())
                                     }
                                 }
