@@ -1165,7 +1165,7 @@ impl App {
         c.fill(r(22, 580, w - 44, 1), 0xd1d7e3);
         c.round(r(w - 96, 594, 76, 36), 10, WHITE);
         c.glyph(r(w - 90, 598, 28, 28), "\u{e7e8}", 16, INK);
-        c.text(r(w - 60, 600, 38, 24), "Güç", 12, 500, INK);
+        c.text(r(w - 66, 600, 46, 24), "Güç", 12, 500, INK);
         if let Some(i) = self.menu_focus {
             if let Some(b) = self.menu_focus_rect(i, w) {
                 c.round(b, 18, 0x4385ef);
@@ -1194,7 +1194,7 @@ impl App {
                         c.center(r(x + 6, y + 55, 94, 22), &it.name, 11, 400, INK);
                     } else if i == 2 + n + 3 {
                         c.glyph(r(b.x + 6, b.y + 4, 28, 28), "\u{e7e8}", 16, INK);
-                        c.text(r(b.x + 36, b.y + 6, 38, 24), "Güç", 12, 500, INK);
+                        c.text(r(b.x + 30, b.y + 6, 46, 24), "Güç", 12, 500, INK);
                     } else if i < 2 + n + 3 {
                         let g = [
                             "\u{e892}",
@@ -1209,7 +1209,7 @@ impl App {
                     }
                 } else if i == self.menu_count() - 1 {
                     c.glyph(r(b.x + 6, b.y + 4, 28, 28), "\u{e7e8}", 16, INK);
-                    c.text(r(b.x + 36, b.y + 6, 38, 24), "Güç", 12, 500, INK);
+                    c.text(r(b.x + 30, b.y + 6, 46, 24), "Güç", 12, 500, INK);
                 } else if let Some(it) =
                     platform::results(&self.search, &self.catalog, &self.desktop, &quick_items())
                         .get(i - 2)
@@ -1432,6 +1432,14 @@ impl App {
                 }
             }
         }
+        if let Some(catalog) = NEW_CATALOG.lock().unwrap().take() {
+            self.catalog = catalog;
+            for id in [self.menu, self.search_window] {
+                if id != 0 {
+                    unsafe { InvalidateRect(id as HWND, null(), 0) };
+                }
+            }
+        }
         let mut content_changed = false;
         let poll_ms = if self.menu != 0 || self.popup != 0 {
             750
@@ -1488,6 +1496,20 @@ impl App {
             }
         }
     }
+}
+static NEW_CATALOG: Mutex<Option<Vec<Item>>> = Mutex::new(None);
+/// Reads the installed apps off the UI thread; `refresh` picks them up.
+fn reload_catalog() {
+    static READING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if READING.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    std::thread::spawn(|| {
+        let _co = Com::init();
+        let catalog = app_catalog();
+        *NEW_CATALOG.lock().unwrap() = Some(catalog);
+        READING.store(false, Ordering::Relaxed);
+    });
 }
 fn a_selected_empty() -> bool {
     APP.get()
@@ -4366,6 +4388,8 @@ unsafe fn show_menu(a: &mut App) {
         return;
     }
     a.menu_focus = None;
+    a.search.clear();
+    reload_catalog();
     let (w, h) = screen();
     let start = a.start(w);
     let handle = create(
