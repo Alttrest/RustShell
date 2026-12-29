@@ -1494,19 +1494,15 @@ fn a_selected_empty() -> bool {
         .and_then(|a| a.try_lock().ok().map(|v| v.selected.is_empty()))
         .unwrap_or(true)
 }
-unsafe fn recycle(items: &[Item]) {
-    if items.is_empty() {
+unsafe fn recycle(paths: &[String]) {
+    if paths.is_empty() {
         return;
     }
-    let mut paths: Vec<u16> = Vec::new();
-    for item in items {
-        paths.extend(item.target.encode_utf16());
-        paths.push(0);
-    }
-    paths.push(0);
+    let mut from: Vec<u16> = paths.iter().flat_map(|path| wide(path)).collect();
+    from.push(0);
     let mut op: SHFILEOPSTRUCTW = zeroed();
     op.wFunc = FO_DELETE;
-    op.pFrom = paths.as_ptr();
+    op.pFrom = from.as_ptr();
     op.fFlags = (FOF_ALLOWUNDO | FOF_WANTNUKEWARNING) as u16;
     SHFileOperationW(&mut op);
 }
@@ -1867,15 +1863,40 @@ fn reload_desktop(a: &mut App) -> bool {
     a.selection = a.selection.as_ref().and_then(now);
     true
 }
-unsafe fn desktop_context(a: &mut App, h: HWND, x: i32, y: i32) {
+/// The paths of the chosen files. The Recycle Bin is not one.
+fn selected_paths(a: &App) -> Vec<String> {
+    a.selected
+        .iter()
+        .filter_map(|i| a.desktop.get(*i))
+        .filter(|item| !is_bin(item))
+        .map(|item| item.target.clone())
+        .collect()
+}
+fn copy_selected_paths(a: &App, h: HWND) {
+    let paths = selected_paths(a);
+    if !paths.is_empty() {
+        copy_text(h, &paths.join("\r\n"));
+    }
+}
+/// It may ask, so it does not stop the desktop, which sees the change by itself.
+fn delete_selected(a: &App) {
+    let paths = selected_paths(a);
+    std::thread::spawn(move || unsafe {
+        let _co = Com::init();
+        recycle(&paths);
+    });
+}
+fn icon_at(a: &App, x: i32, y: i32) -> Option<usize> {
+    if a.prefs.hide_desktop_icons {
+        return None;
+    }
     let (sw, sh) = screen();
-    let hit = if a.prefs.hide_desktop_icons {
-        None
-    } else {
-        desktop_pos(&a.desktop, &a.prefs, sw, sh)
-            .iter()
-            .position(|b| b.has(x, y))
-    };
+    desktop_pos(&a.desktop, &a.prefs, sw, sh)
+        .iter()
+        .position(|b| b.has(x, y))
+}
+unsafe fn desktop_context(a: &mut App, h: HWND, x: i32, y: i32) {
+    let hit = icon_at(a, x, y);
     if let Some(i) = hit {
         if !a.selected.contains(&i) {
             a.selected = vec![i];
@@ -1988,17 +2009,24 @@ unsafe fn desktop_context(a: &mut App, h: HWND, x: i32, y: i32) {
         DestroyMenu(view);
         DestroyMenu(sort);
         DestroyMenu(new);
-        AppendMenuW(menu, MF_STRING, 1, wide("Aç").as_ptr());
-        AppendMenuW(menu, MF_STRING, 5, wide("Yolları kopyala").as_ptr());
-        AppendMenuW(
-            menu,
-            MF_STRING,
-            6,
-            wide("Geri dönüşüm kutusuna taşı").as_ptr(),
-        );
+        AppendMenuW(menu, MF_STRING, 1, ui::wide("Aç").as_ptr());
+        if hit.is_some_and(|i| is_bin(&a.desktop[i])) {
+            let is_full = BIN_FULL.load(Ordering::Relaxed);
+            let state = if is_full { 0 } else { MF_GRAYED };
+            let label = ui::wide("Geri Dönüşüm Kutusunu Boşalt");
+            AppendMenuW(menu, MF_STRING | state, 10, label.as_ptr());
+        } else {
+            AppendMenuW(menu, MF_STRING, 5, wide("Yolları kopyala").as_ptr());
+            AppendMenuW(
+                menu,
+                MF_STRING,
+                6,
+                wide("Geri dönüşüm kutusuna taşı").as_ptr(),
+            );
+        }
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
-    AppendMenuW(menu, MF_STRING, 4, wide("Tümünü seç").as_ptr());
+    AppendMenuW(menu, MF_STRING, 4, ui::wide("Tümünü seç").as_ptr());
     let mut pt: POINT = zeroed();
     GetCursorPos(&mut pt);
     SetForegroundWindow(h);
@@ -2014,7 +2042,7 @@ unsafe fn desktop_context(a: &mut App, h: HWND, x: i32, y: i32) {
     DestroyMenu(menu);
     match cmd {
         1 => {
-            if let Some(&i) = a.selected.first() {
+            if let Some(i) = hit {
                 launch_item(a.desktop[i].clone());
             }
         }
@@ -2027,25 +2055,9 @@ unsafe fn desktop_context(a: &mut App, h: HWND, x: i32, y: i32) {
         4 => {
             a.selected = (0..a.desktop.len()).collect();
         }
-        5 => {
-            let paths = a
-                .selected
-                .iter()
-                .filter_map(|i| a.desktop.get(*i))
-                .map(|v| v.target.clone())
-                .collect::<Vec<_>>()
-                .join("\r\n");
-            copy_text(h, &paths);
-        }
-        6 => {
-            let items: Vec<_> = a
-                .selected
-                .iter()
-                .filter_map(|i| a.desktop.get(*i).cloned())
-                .collect();
-            recycle(&items);
-            reload_desktop(a);
-        }
+        5 => copy_selected_paths(a, h),
+        6 => delete_selected(a),
+        10 => watch::empty_bin(h),
         7 => {
             if let Some(old) = a.undo_desktop.take() {
                 a.prefs.desk = old;
@@ -2476,6 +2488,10 @@ unsafe extern "system" fn wnd(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
         WM_ERASEBKGND => 1,
         watch::CHANGED if kind == 1 => {
             watch::received(h, w, l);
+            0
+        }
+        watch::ASKED if kind == 1 => {
+            watch::wait(h);
             0
         }
         WM_TIMER if kind == 1 && w == watch::TIMER => {
@@ -3390,6 +3406,14 @@ unsafe extern "system" fn wnd(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                                             a.selected = vec![i];
                                         }
                                     }
+                                    let bin = a.desktop.iter().position(is_bin);
+                                    if bin
+                                        .is_some_and(|i| b[i].has(x, y) && !a.selected.contains(&i))
+                                    {
+                                        delete_selected(&a);
+                                        InvalidateRect(h, null(), 0);
+                                        return 0;
+                                    }
                                     let (cw, ch) = cell(&a.prefs);
                                     let dx = ((x - x0) as f32 / cw as f32).round() as i32;
                                     let dy = ((y - y0) as f32 / ch as f32).round() as i32;
@@ -3578,14 +3602,7 @@ unsafe extern "system" fn wnd(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                         InvalidateRect(h, null(), 0);
                     }
                     if GetAsyncKeyState(VK_CONTROL as i32) < 0 && w == 67 {
-                        let paths = a
-                            .selected
-                            .iter()
-                            .filter_map(|i| a.desktop.get(*i))
-                            .map(|v| v.target.clone())
-                            .collect::<Vec<_>>()
-                            .join("\r\n");
-                        copy_text(h, &paths);
+                        copy_selected_paths(&a, h);
                     }
                     if w == 27 {
                         a.drag = None;
@@ -3659,7 +3676,11 @@ unsafe extern "system" fn wnd(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
             let y = dip(((l as u32 >> 16) & 65535) as i16 as i32);
             if let Some(app) = APP.get() {
                 if let Ok(mut a) = app.try_lock() {
-                    show_desktop_menu(&mut a, x, y);
+                    if icon_at(&a, x, y).is_some_and(|i| is_bin(&a.desktop[i])) {
+                        desktop_context(&mut a, h, x, y);
+                    } else {
+                        show_desktop_menu(&mut a, x, y);
+                    }
                 } else {
                     PostMessageW(h, WM_APP + 51, 0, l);
                 }
