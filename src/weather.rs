@@ -16,6 +16,8 @@ struct Reading {
 }
 pub struct Weather {
     reading: Option<Reading>,
+    /// Whether there is a city. Without one, nothing is requested.
+    chosen: bool,
     rx: Receiver<(u64, Option<Reading>)>,
     tx: Sender<(u64, Option<Reading>)>,
     generation: u64,
@@ -25,11 +27,14 @@ pub struct Weather {
 impl Weather {
     pub fn new() -> Self {
         let (tx, rx) = mpsc::channel();
+        let chosen = !Self::city().is_empty();
         let reading = std::fs::read(platform::local().join("RustShell/weather.json"))
             .ok()
+            .filter(|_| chosen)
             .and_then(|v| serde_json::from_slice(&v).ok());
         Self {
             reading,
+            chosen,
             rx,
             tx,
             generation: 0,
@@ -60,7 +65,7 @@ impl Weather {
             }
         }
         let today = Local::now().date_naive();
-        if !self.pending && Instant::now() >= self.next {
+        if self.chosen && !self.pending && Instant::now() >= self.next {
             self.pending = true;
             let tx = self.tx.clone();
             let generation = self.generation;
@@ -85,6 +90,7 @@ impl Weather {
         self.generation = self.generation.wrapping_add(1);
         self.pending = false;
         self.reading = None;
+        self.chosen = !city.trim().is_empty();
         self.next = Instant::now();
         Ok(())
     }
@@ -110,7 +116,9 @@ impl Weather {
         } else {
             (
                 "Hava durumu".into(),
-                if self.pending {
+                if !self.chosen {
+                    "Şehir seçin"
+                } else if self.pending {
                     "Yükleniyor…"
                 } else {
                     "Çevrimdışı"
