@@ -1492,7 +1492,7 @@ impl App {
                 }
                 InvalidateRect(self.bar as HWND, null(), 0);
             }
-            if content_changed && self.menu != 0 {
+            if (content_changed || icons_changed) && self.menu != 0 {
                 InvalidateRect(self.menu as HWND, null(), 0);
             }
             if content_changed && self.popup != 0 {
