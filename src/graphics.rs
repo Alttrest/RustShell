@@ -41,6 +41,42 @@ impl R {
         }
     }
 }
+fn font(sz: i32, weight: i32, face: &str) -> HFONT {
+    unsafe {
+        CreateFontW(
+            -px(sz),
+            0,
+            0,
+            0,
+            weight,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET as u32,
+            OUT_DEFAULT_PRECIS as u32,
+            CLIP_DEFAULT_PRECIS as u32,
+            CLEARTYPE_QUALITY as u32,
+            DEFAULT_PITCH as u32,
+            wide(face).as_ptr(),
+        )
+    }
+}
+/// What a text takes in lines of up to that width.
+pub fn measure(s: &str, sz: i32, weight: i32, width: i32) -> (i32, i32) {
+    unsafe {
+        let dc = CreateCompatibleDC(null_mut());
+        let font = font(sz, weight, FACE);
+        let old = SelectObject(dc, font);
+        let mut b = r(0, 0, width, 0).raw();
+        let t = ui::wide(s);
+        let flags = DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX | DT_LEFT;
+        DrawTextW(dc, t.as_ptr(), (t.len() - 1) as i32, &mut b, flags);
+        SelectObject(dc, old);
+        DeleteObject(font);
+        DeleteDC(dc);
+        (dip(b.right) + 1, dip(b.bottom) + 1)
+    }
+}
 pub fn px(n: i32) -> i32 {
     ((n as f32) * scale()).round() as i32
 }
@@ -358,24 +394,10 @@ impl Surface {
             if s.is_empty() || b.w <= 0 || b.h <= 0 {
                 return;
             }
-            let f = *self.fonts.entry((px(sz), weight, face)).or_insert_with(|| {
-                CreateFontW(
-                    -px(sz),
-                    0,
-                    0,
-                    0,
-                    weight,
-                    0,
-                    0,
-                    0,
-                    DEFAULT_CHARSET as u32,
-                    OUT_DEFAULT_PRECIS as u32,
-                    CLIP_DEFAULT_PRECIS as u32,
-                    CLEARTYPE_QUALITY as u32,
-                    DEFAULT_PITCH as u32,
-                    wide(face).as_ptr(),
-                )
-            });
+            let f = *self
+                .fonts
+                .entry((px(sz), weight, face))
+                .or_insert_with(|| font(sz, weight, face));
             let old = SelectObject(self.dc, f);
             let displayed = if face == FACE {
                 ui::tr(s)
@@ -394,6 +416,10 @@ impl Surface {
             SelectObject(self.dc, old);
         }
     }
+    /// A text in as many lines as it takes.
+    pub fn words(&mut self, b: R, s: &str, sz: i32, weight: i32, c: u32) {
+        self.text_flags(b, s, sz, weight, c, FACE, DT_WORDBREAK | DT_LEFT)
+    }
     pub fn text(&mut self, b: R, s: &str, sz: i32, weight: i32, c: u32) {
         self.text_flags(
             b,
@@ -407,24 +433,10 @@ impl Surface {
     }
     pub fn input(&mut self, b: R, value: &str, placeholder: &str, sz: i32, focused: bool) {
         unsafe {
-            let f = *self.fonts.entry((px(sz), 400, FACE)).or_insert_with(|| {
-                CreateFontW(
-                    -px(sz),
-                    0,
-                    0,
-                    0,
-                    400,
-                    0,
-                    0,
-                    0,
-                    DEFAULT_CHARSET as u32,
-                    OUT_DEFAULT_PRECIS as u32,
-                    CLIP_DEFAULT_PRECIS as u32,
-                    CLEARTYPE_QUALITY as u32,
-                    DEFAULT_PITCH as u32,
-                    wide(FACE).as_ptr(),
-                )
-            });
+            let f = *self
+                .fonts
+                .entry((px(sz), 400, FACE))
+                .or_insert_with(|| font(sz, 400, FACE));
             let old = SelectObject(self.dc, f);
             let measure = |s: &str| {
                 let t = wide(s);

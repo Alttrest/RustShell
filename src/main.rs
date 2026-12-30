@@ -22,6 +22,7 @@ use windows_sys::Win32::{
     UI::{HiDpi::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
 };
 mod audio;
+mod bar;
 mod calendar;
 mod desktop_menu;
 mod effects;
@@ -41,11 +42,13 @@ mod switcher;
 mod tasks;
 mod theme;
 mod thumbnail;
+mod tray;
 mod ui;
 mod watch;
 mod weather;
 mod widget;
 mod workarea;
+use bar::Part;
 use graphics::*;
 use platform::*;
 const BAR: i32 = 48;
@@ -54,29 +57,43 @@ static LAST_MOUSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 static VOLUME_DRAG: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-2);
 static APP: OnceLock<Mutex<App>> = OnceLock::new();
 static MAC_BAR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static ORIGINAL_WORKAREA: OnceLock<Mutex<RECT>> = OnceLock::new();
-static DOCK_AREA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-fn set_dock_workarea(mac: bool) {
+static ORIGINAL_WORKAREA: OnceLock<RECT> = OnceLock::new();
+static WORKAREA: Mutex<Option<R>> = Mutex::new(None);
+/// Without an area, the original one is restored.
+fn set_workarea(area: Option<R>) {
     unsafe {
-        if DOCK_AREA.swap(mac, Ordering::Relaxed) == mac {
+        let mut current = WORKAREA.lock().unwrap();
+        if *current == area {
             return;
         }
+        *current = area;
         let original = ORIGINAL_WORKAREA.get_or_init(|| {
             let mut rect: RECT = zeroed();
             SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut rect as *mut RECT).cast(), 0);
-            Mutex::new(rect)
+            rect
         });
-        let mut rect = *original.lock().unwrap();
-        if mac {
-            let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
-            let mut info: MONITORINFO = zeroed();
-            info.cbSize = size_of::<MONITORINFO>() as u32;
-            if GetMonitorInfoW(monitor, &mut info) != 0 {
-                rect = info.rcMonitor;
+        let mut rect = *original;
+        if let Some(area) = area {
+            rect = area.raw();
+            // Rounding must not leave out the last pixels of the screen.
+            let (w, h) = screen();
+            if area.x + area.w == w {
+                rect.right = GetSystemMetrics(SM_CXSCREEN);
+            }
+            if area.y + area.h == h {
+                rect.bottom = GetSystemMetrics(SM_CYSCREEN);
             }
         }
         SystemParametersInfoW(SPI_SETWORKAREA, 0, (&mut rect as *mut RECT).cast(), 2);
     }
+}
+static USABLE: Mutex<Option<R>> = Mutex::new(None);
+fn set_usable(area: Option<R>) {
+    *USABLE.lock().unwrap() = area;
+}
+/// Where the desktop icons and the notices go in a screen of that size.
+fn usable(w: i32, h: i32) -> R {
+    USABLE.lock().unwrap().unwrap_or(r(0, 0, w, h - BAR))
 }
 fn dock_step(progress: f32, target: f32) -> f32 {
     if target > progress {
@@ -174,6 +191,7 @@ struct App {
     bar: isize,
     bar_hidden: bool,
     bar_shape: (bool, i32, i32),
+    bar_place: Option<(bar::Choices, (i32, i32))>,
     dock_progress: f32,
     dock_activity: Instant,
     dock_dirty: bool,
@@ -278,6 +296,7 @@ impl App {
             bar: 0,
             bar_hidden: false,
             bar_shape: (false, 0, 0),
+            bar_place: None,
             dock_progress: 1.0,
             dock_activity: Instant::now(),
             dock_dirty: true,
@@ -359,27 +378,16 @@ impl App {
         if self.settings.options.mac_bar {
             76
         } else {
-            BAR
+            self.choices().thickness()
         }
     }
     fn slot_offset(&self) -> i32 {
-        if self.settings.options.mac_bar {
-            88
-        } else {
-            230
-        }
+        88
     }
+    /// Where the Dock starts.
     fn start(&self, w: i32) -> i32 {
         let n = self.slots().len() as i32;
-        ((w - (self.slot_offset() - 6
-            + n * 44
-            + if self.settings.options.mac_bar { 54 } else { 0 }))
-            / 2)
-        .max(if self.settings.options.mac_bar {
-            18
-        } else {
-            145
-        })
+        ((w - (self.slot_offset() - 6 + n * 44 + 54)) / 2).max(18)
     }
     fn update_bar_shape(&mut self) {
         if self.bar == 0 {
@@ -387,10 +395,18 @@ impl App {
         }
         let (w, sh) = screen();
         let mac = self.settings.options.mac_bar;
+        MAC_BAR.store(mac, Ordering::Relaxed);
+        if !mac {
+            self.bar_shape = (false, 0, 0);
+            self.place_bar();
+            return;
+        }
         let start = self.start(w);
         let end = start + self.slot_offset() + self.slots().len() as i32 * 44;
-        MAC_BAR.store(mac, Ordering::Relaxed);
-        set_dock_workarea(mac);
+        self.bar_place = None;
+        bar::set_side(bar::Side::Bottom);
+        set_usable(None);
+        set_workarea(Some(r(0, 0, w, sh)));
         let shape = (mac, start, end);
         if self.bar_shape == shape {
             return;
@@ -398,53 +414,31 @@ impl App {
         self.bar_shape = shape;
         unsafe {
             let win = self.bar as HWND;
-            let height = self.bar_height();
-            let (left, width) = if mac {
-                (start - 12, end - start + 66)
-            } else {
-                (0, w)
-            };
+            SetWindowRgn(win, null_mut(), 1);
+            let ex = GetWindowLongPtrW(win, GWL_EXSTYLE);
+            SetWindowLongPtrW(win, GWL_EXSTYLE, ex | WS_EX_LAYERED as isize);
             SetWindowPos(
                 win,
                 HWND_TOPMOST,
-                px(left),
-                px(sh - height),
-                px(width),
-                px(height),
+                px(start - 12),
+                px(sh - 2),
+                px(end - start + 66),
+                px(self.bar_height()),
                 SWP_NOACTIVATE,
             );
-            let ex = GetWindowLongPtrW(win, GWL_EXSTYLE);
-            SetWindowRgn(win, null_mut(), 1);
-            SetWindowLongPtrW(
-                win,
-                GWL_EXSTYLE,
-                if mac {
-                    ex | WS_EX_LAYERED as isize
-                } else {
-                    ex & !(WS_EX_LAYERED as isize)
-                },
-            );
-            self.dock_progress = if mac { 0.0 } else { 1.0 };
+            self.dock_progress = 0.0;
             self.dock_activity = Instant::now() - Duration::from_secs(2);
             self.dock_dirty = true;
             self.dock_hover = None;
-            if mac {
-                SetWindowPos(
-                    win,
-                    null_mut(),
-                    px(left),
-                    px(sh - 2),
-                    0,
-                    0,
-                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                );
-            }
             InvalidateRect(win, null(), 0);
-            let _ = sh;
         }
     }
     fn animate_dock(&mut self) {
-        if !self.settings.options.mac_bar || self.bar == 0 || self.bar_hidden {
+        if !self.settings.options.mac_bar {
+            self.slide_bar();
+            return;
+        }
+        if self.bar == 0 || self.bar_hidden {
             return;
         }
         unsafe {
@@ -512,6 +506,7 @@ impl App {
         let mut c = Surface::new(px(w), px(h)).unwrap();
         match kind {
             1 => self.paint_desktop(&mut c, w, h),
+            tray::PANEL | tray::TIP | tray::BALLOON => self.paint_tray(&mut c, kind, w, h),
             15 => self.widget.draw(&mut c, &self.weather, w, h),
             16 => desktop_menu::draw(&mut c, self),
             17 => {
@@ -847,99 +842,8 @@ impl App {
     fn paint_bar(&mut self, c: &mut Surface, w: i32, h: i32) {
         if self.settings.options.mac_bar {
             self.paint_mac_bar(c, w, h);
-            return;
-        }
-        let mac = self.settings.options.mac_bar;
-        if mac {
-            let (_, sh) = screen();
-            if let Some(ref wall) = self.wallpaper {
-                c.sample_background(wall, r(0, sh - BAR, w, BAR));
-            } else {
-                c.fill(r(0, 0, w, h), 0x34425b);
-            }
-            let start = self.start(w);
-            let end = start + self.slot_offset() + self.slots().len() as i32 * 44;
-            c.blend_round(r(start - 10, 2, end - start + 18, h - 2), 15, 0x343745, 83);
-            c.blend_round(r(4, 2, 136, h - 2), 14, 0x343745, 83);
-            c.blend_round(r(w - 152, 2, 149, h - 2), 14, 0x343745, 83);
         } else {
-            c.fill(r(0, 0, w, h), 0xe9ecf5);
-            c.fill(r(0, 0, w, 1), 0xc8cdd7);
-        }
-        let bar_ink = if mac { WHITE } else { INK };
-        let bar_sub = if mac { 0xe0e3eb } else { SUB };
-        let (temperature, description, icon) = self.weather.label();
-        c.glyph(r(11, 5, 34, 38), icon, 27, 0xf4a32d);
-        c.text(r(47, 5, 94, 20), &temperature, 12, 600, bar_ink);
-        c.text(r(47, 24, 94, 17), &description, 11, 400, bar_sub);
-        let start = self.start(w);
-        c.window_logo(r(start, 5, 40, 40));
-        if mac {
-            c.glyph(r(start + 45, 5, 37, 38), "", 20, WHITE);
-            c.fill(r(start + 84, 12, 1, 24), 0x858895);
-        } else {
-            c.round(r(start + 44, 8, 178, 32), 17, WHITE);
-            c.glyph(r(start + 52, 11, 22, 27), "", 18, SUB);
-            c.text(r(start + 77, 11, 130, 26), "Ara", 13, 400, INK);
-        }
-        let slots = self.slots();
-        self.marked = tasks::foreground();
-        for (i, slot) in slots.iter().enumerate() {
-            let b = r(start + self.slot_offset() + i as i32 * 44, 4, 42, 42);
-            let active = slot.hwnd == Some(self.marked);
-            if active {
-                c.round(b, 18, 0xd6dbe8)
-            }
-            self.cache.draw(c, b, 26, &slot.item.icon, &slot.item.name);
-            if slot.hwnd.is_some() {
-                c.round(
-                    r(b.x + 16, 43, 10, 3),
-                    2,
-                    if active { BLUE } else { 0x8998af },
-                );
-            }
-            if let Some(hwnd) = slot.hwnd {
-                let pid = tasks::pid(hwnd as HWND);
-                if let Some(session) = self.sessions.iter().find(|v| v.pid == pid) {
-                    c.round(r(b.x + 27, 22, 17, 18), 8, 0xe9ecf5);
-                    c.glyph(
-                        r(b.x + 27, 22, 17, 18),
-                        if session.muted {
-                            "\u{e74f}"
-                        } else {
-                            "\u{e767}"
-                        },
-                        12,
-                        BLUE,
-                    );
-                }
-            }
-        }
-        c.glyph(r(w - 147, 7, 28, 36), "\u{e70d}", 15, INK);
-        c.glyph(
-            r(w - 178, 7, 28, 36),
-            network::glyph(),
-            17,
-            if network::online() { bar_ink } else { SUB },
-        );
-        c.glyph(r(w - 120, 7, 30, 36), self.sound.glyph(), 18, bar_ink);
-        let now = chrono::Local::now();
-        c.text(
-            r(w - 86, 4, 79, 21),
-            &now.format("%H:%M").to_string(),
-            12,
-            400,
-            bar_ink,
-        );
-        c.text(
-            r(w - 86, 24, 79, 19),
-            &now.format("%d.%m.%Y").to_string(),
-            11,
-            400,
-            bar_ink,
-        );
-        if !mac {
-            c.fill(r(w - 7, 5, 1, h - 10), 0xb4bac8);
+            self.paint_windows_bar(c, w, h);
         }
     }
     fn paint_desktop(&mut self, c: &mut Surface, w: i32, h: i32) {
@@ -1394,8 +1298,14 @@ impl App {
         let video_fullscreen = !self.settings.options.mac_bar
             && tasks::fullscreen()
             && media::foreground_video(&self.media);
-        if !self.settings.options.mac_bar {
-            workarea::update(&mut self.fullscreen_fit, self.bar as HWND, video_fullscreen);
+        if !self.settings.options.mac_bar && !self.choices().hide {
+            let side = self.bar_side();
+            workarea::update(
+                &mut self.fullscreen_fit,
+                self.bar as HWND,
+                side,
+                video_fullscreen,
+            );
         } else {
             workarea::restore(&mut self.fullscreen_fit);
         }
@@ -1704,7 +1614,7 @@ unsafe fn clear_preview(a: &mut App) {
 }
 unsafe fn show_preview(a: &mut App, task: isize, center: i32) {
     clear_preview(a);
-    let (sw, sh) = screen();
+    let (sw, _) = screen();
     let source = a
         .tasks
         .iter()
@@ -1728,8 +1638,13 @@ unsafe fn show_preview(a: &mut App, task: isize, center: i32) {
     a.preview_cell = 196.min((sw - 24) / (group.len() as i32)).max(100);
     let width = 16 + group.len() as i32 * a.preview_cell;
     let height = 158;
-    let x = (center - width / 2).clamp(0, (sw - width).max(0));
-    let win = create(10, x, sh - a.bar_height() - height - 8, width, height, true);
+    let long = if a.bar_side().is_vertical() {
+        height
+    } else {
+        width
+    };
+    let (x, y) = a.beside_bar(width, height, center - long / 2, 8);
+    let win = create(10, x, y, width, height, true);
     if win.is_null() {
         return;
     }
@@ -1773,22 +1688,26 @@ unsafe fn hover_preview(a: &mut App) {
     if a.preview != 0 {
         let mut p: RECT = zeroed();
         GetWindowRect(a.preview as HWND, &mut p);
-        if pt.x >= p.left && pt.x < p.right && pt.y >= p.top && pt.y <= p.bottom + px(12) {
+        // Also on the way to it from the taskbar.
+        match a.bar_side() {
+            bar::Side::Bottom => p.bottom += px(12),
+            bar::Side::Top => p.top -= px(12),
+            bar::Side::Left => p.left -= px(12),
+            bar::Side::Right => p.right += px(12),
+        }
+        if pt.x >= p.left && pt.x < p.right && pt.y >= p.top && pt.y < p.bottom {
             return;
         }
     }
     let mut target = 0;
     let mut center = 0;
-    if pt.y >= bar.top && pt.y < bar.bottom {
-        let (_, start, _) = a.bar_shape;
-        let dx = dip(pt.x - bar.left) - start - a.slot_offset();
-        if dx >= 0 {
-            let index = (dx / 44) as usize;
-            if let Some(slot) = a.slots().get(index) {
-                if let Some(id) = slot.hwnd {
-                    target = id;
-                    center = start + a.slot_offset() + index as i32 * 44 + 21;
-                }
+    if pt.x >= bar.left && pt.x < bar.right && pt.y >= bar.top && pt.y < bar.bottom {
+        let layout = a.bar_layout();
+        let at = layout.part(dip(pt.x - bar.left), dip(pt.y - bar.top));
+        if let Some((Part::Slot(i), b)) = at {
+            if let Some(id) = layout.slots[i].hwnd {
+                target = id;
+                center = bar::slot_middle(b, a.bar_side().is_vertical());
             }
         }
     }
@@ -1853,8 +1772,13 @@ unsafe fn show_desktop_menu(a: &mut App, x: i32, y: i32) {
         a.desktop_menu.hwnd = 0;
     }
     let (sw, sh) = screen();
-    let left = x.clamp(0, (sw - desktop_menu::WIDTH).max(0));
-    let top = y.clamp(0, (sh - desktop_menu::HEIGHT - a.bar_height()).max(0));
+    let area = if a.settings.options.mac_bar {
+        r(0, 0, sw, sh - a.bar_height())
+    } else {
+        usable(sw, sh)
+    };
+    let left = x.min(area.x + area.w - desktop_menu::WIDTH).max(area.x);
+    let top = y.min(area.y + area.h - desktop_menu::HEIGHT).max(area.y);
     a.desktop_menu.x = x;
     a.desktop_menu.y = y;
     a.desktop_menu.slider = 0;
@@ -2336,9 +2260,22 @@ unsafe fn task_context(a: &mut App, task: isize) {
 unsafe extern "system" fn wnd(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let kind = GetWindowLongPtrW(h, GWLP_USERDATA);
     match m {
-        // Activated by a click, the bar would never find active the window to minimize, and the
-        // desktop would cover the others.
+        // Activated by a click, the bar would never find active the window to minimize, the desktop
+        // would cover the others, and the arrow would find the panel closed, and open it again.
         WM_MOUSEACTIVATE if kind == 0 || kind == 1 => MA_NOACTIVATE as LRESULT,
+        WM_MOUSEMOVE..=WM_MBUTTONDBLCLK
+            if (kind == 0 || kind == tray::PANEL) && tray::mouse(h, kind, m, l) =>
+        {
+            0
+        }
+        WM_ACTIVATE if kind == tray::PANEL && (w & 0xffff) == 0 => {
+            tray::close_panel(h);
+            0
+        }
+        WM_LBUTTONUP | WM_RBUTTONUP if kind == tray::BALLOON => {
+            tray::click_balloon(h, m == WM_LBUTTONUP);
+            0
+        }
         m if m == WM_APP + 40 && kind == 0 => {
             if let Some(app) = APP.get() {
                 if let Ok(mut a) = app.lock() {
@@ -2401,7 +2338,9 @@ unsafe extern "system" fn wnd(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                         a.notice_path = Some(path);
                         a.notice_thumb = thumb;
                         a.notice_time = Instant::now();
-                        a.notice = create(8, w - 386, h - BAR - 106, 370, 90, true) as isize;
+                        let area = usable(w, h);
+                        let (x, y) = (area.x + area.w - 386, area.y + area.h - 106);
+                        a.notice = create(8, x, y, 370, 90, true) as isize;
                     }
                 }
             }
@@ -2583,6 +2522,7 @@ unsafe extern "system" fn wnd(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                                 InvalidateRect(a.capture_panel as HWND, null(), 0);
                             }
                         }
+                        tray::tick(&a);
                         if a.notice != 0 && a.notice_time.elapsed() > Duration::from_secs(4) {
                             DestroyWindow(a.notice as HWND);
                             a.notice = 0;
@@ -2624,6 +2564,7 @@ unsafe extern "system" fn wnd(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                                 *last = Instant::now();
                             }
                         }
+                        tray::hover(&a);
                         if !a.bar_hidden {
                             hover_preview(&mut a);
                         }
@@ -2701,17 +2642,22 @@ unsafe extern "system" fn wnd(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                                     if a.calendar.hwnd == id {
                                         let mut bar: RECT = zeroed();
                                         GetWindowRect(a.bar as HWND, &mut bar);
-                                        let (sw, _) = screen();
-                                        let end = a.start(sw)
-                                            + a.slot_offset()
-                                            + a.slots().len() as i32 * 44;
-                                        let clock = point.y >= bar.top
-                                            && point.y < bar.bottom
-                                            && if a.settings.options.mac_bar {
-                                                point.x >= px(end + 5) && point.x < px(end + 52)
-                                            } else {
-                                                point.x >= bar.right - px(86) && point.x < bar.right
-                                            };
+                                        let clock = if a.settings.options.mac_bar {
+                                            let (sw, _) = screen();
+                                            let end = a.start(sw)
+                                                + a.slot_offset()
+                                                + a.slots().len() as i32 * 44;
+                                            point.y >= bar.top
+                                                && point.y < bar.bottom
+                                                && point.x >= px(end + 5)
+                                                && point.x < px(end + 52)
+                                        } else {
+                                            let x = dip(point.x - bar.left);
+                                            let y = dip(point.y - bar.top);
+                                            a.bar_layout()
+                                                .place(Part::Clock)
+                                                .is_some_and(|b| b.has(x, y))
+                                        };
                                         if clock {
                                             continue;
                                         }
@@ -3172,7 +3118,7 @@ unsafe extern "system" fn wnd(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                                 close_panel(h);
                                 return 0;
                             }
-                            if a.settings.click(x, y, width) {
+                            if a.settings.click(x, y, width, dip(b.bottom)) {
                                 let App {
                                     settings,
                                     switch_state,
@@ -3379,20 +3325,17 @@ unsafe extern "system" fn wnd(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                             }
                             InvalidateRect(h, null(), 0);
                         }
+                        0 if !a.settings.options.mac_bar => a.click_bar(h, x, y),
                         0 => {
                             let (sw, _) = screen();
                             let start = a.start(sw);
                             let offset = a.slot_offset();
-                            let x = if a.settings.options.mac_bar {
-                                x + start - 12
-                            } else {
-                                x
-                            };
+                            let x = x + start - 12;
                             let end = start + offset + a.slots().len() as i32 * 44;
-                            if a.settings.options.mac_bar && x >= end + 5 && x < end + 52 {
+                            if x >= end + 5 && x < end + 52 {
                                 show_calendar(&mut a)
-                            } else if a.settings.options.mac_bar && (x < start || x >= end) {
-                            } else if a.settings.options.mac_bar && x >= start && x < start + 44 {
+                            } else if x < start || x >= end {
+                            } else if x < start + 44 {
                                 if let Some(t) = a
                                     .tasks
                                     .iter()
@@ -3403,23 +3346,14 @@ unsafe extern "system" fn wnd(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                                     SetForegroundWindow(h);
                                     launch_item(Item::new("Arke", arke()));
                                 }
-                            } else if x >= sw - 8 {
-                                tasks::toggle_desktop(&mut a.saved)
-                            } else if x >= sw - 86 {
-                                show_calendar(&mut a)
-                            } else if x >= start && x < start + 44 {
-                                show_menu(&mut a)
-                            } else if x >= start + 44 && x < start + offset - 6 {
+                            } else if x < start + offset - 6 {
                                 show_search(&mut a)
-                            } else if x >= start + offset
-                                && x < start + offset + a.slots().len() as i32 * 44
-                            {
+                            } else if x >= start + offset {
                                 let id = ((x - start - offset) / 44) as usize;
                                 if let Some(slot) = a.slots().get(id) {
-                                    let offset = (x - start - offset) % 44;
                                     if slot.item.target == "rustshell:start" {
                                         show_menu(&mut a)
-                                    } else if a.settings.options.mac_bar && slot.hwnd.is_some() {
+                                    } else if slot.hwnd.is_some() {
                                         let windows = a.dock_windows(slot.hwnd.unwrap());
                                         let fg = tasks::foreground();
                                         let next = windows
@@ -3430,25 +3364,12 @@ unsafe extern "system" fn wnd(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                                         if let Some(id) = next {
                                             tasks::switch(id, false);
                                         }
-                                    } else if offset >= 27
-                                        && a.sessions.iter().any(|v| {
-                                            slot.hwnd
-                                                .is_some_and(|h| tasks::pid(h as HWND) == v.pid)
-                                        })
-                                    {
-                                        show_volume(&mut a)
-                                    } else if let Some(hwnd) = slot.hwnd {
-                                        tasks::switch(hwnd, true)
                                     } else {
                                         // So that Windows lets the program open in front.
                                         SetForegroundWindow(h);
                                         launch_item(slot.item.clone())
                                     }
                                 }
-                            } else if x >= sw - 120 && x < sw - 90 {
-                                show_volume(&mut a)
-                            } else if x >= sw - 180 && x < sw - 120 {
-                                show_network(h)
                             }
                         }
                         1 => {
@@ -3674,15 +3595,20 @@ unsafe extern "system" fn wnd(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
         }
         WM_RBUTTONUP if kind == 0 => {
             let x = dip((l as u32 & 65535) as i16 as i32);
-            let (sw, _) = screen();
+            let y = dip(((l as u32 >> 16) & 65535) as i16 as i32);
             if let Some(app) = APP.get() {
                 if let Ok(mut a) = app.try_lock() {
-                    let x = if a.settings.options.mac_bar {
-                        x + a.start(sw) - 12
-                    } else {
-                        x
-                    };
-                    let dx = x - a.start(sw) - a.slot_offset();
+                    if !a.settings.options.mac_bar {
+                        let layout = a.bar_layout();
+                        if let Some((Part::Slot(i), _)) = layout.part(x, y) {
+                            let slot = layout.slots[i].clone();
+                            pin_context(&mut a, slot.item, slot.hwnd, h);
+                        } else {
+                            bar::show_context(&mut a);
+                        }
+                        return 0;
+                    }
+                    let dx = x - 12 - a.slot_offset();
                     if dx >= 0 {
                         if let Some(slot) = a.slots().get((dx / 44) as usize).cloned() {
                             pin_context(&mut a, slot.item, slot.hwnd, h);
@@ -4203,8 +4129,10 @@ unsafe fn close_panel(handle: HWND) {
     }
     let mut bounds: RECT = zeroed();
     GetWindowRect(handle, &mut bounds);
-    let (left, bottom, width, height) = (
+    let down = bar::grows_down();
+    let (left, top, bottom, width, height) = (
         bounds.left,
+        bounds.top,
         bounds.bottom,
         bounds.right - bounds.left,
         bounds.bottom - bounds.top,
@@ -4237,7 +4165,7 @@ unsafe fn close_panel(handle: HWND) {
                     win,
                     HWND_TOPMOST,
                     left,
-                    bottom - new_height,
+                    if down { top } else { bottom - new_height },
                     width,
                     new_height,
                     SWP_NOACTIVATE,
@@ -4257,20 +4185,18 @@ unsafe fn close_panel(handle: HWND) {
     });
 }
 unsafe fn create(kind: isize, x: i32, y: i32, w: i32, h: i32, top: bool) -> HWND {
+    let passive = [4, 5, 8, 10, 11, 15, tray::TIP, tray::BALLOON].contains(&kind);
     let ex = WS_EX_TOOLWINDOW
         | if kind == 14 { WS_EX_LAYERED } else { 0 }
         | if top { WS_EX_TOPMOST } else { 0 }
-        | if kind == 5 || kind == 4 || kind == 8 || kind == 10 || kind == 11 || kind == 15 {
-            WS_EX_NOACTIVATE
-        } else {
-            0
-        };
+        | if passive { WS_EX_NOACTIVATE } else { 0 };
     let animated =
         kind == 2 || kind == 3 || kind == 12 || (kind == 13 && MAC_BAR.load(Ordering::Relaxed));
     let mac_motion = animated && MAC_BAR.load(Ordering::Relaxed);
+    let down = bar::grows_down();
     let initial_y = if mac_motion {
         y - 46
-    } else if animated {
+    } else if animated && !down {
         y + h - 1
     } else {
         y
@@ -4293,27 +4219,17 @@ unsafe fn create(kind: isize, x: i32, y: i32, w: i32, h: i32, top: bool) -> HWND
     if handle.is_null() {
         return handle;
     }
-    if kind == 8
-        || kind == 9
-        || kind == 10
-        || kind == 12
-        || kind == 13
-        || kind == 15
-        || kind == 16
-        || kind == 17
-    {
-        let region = CreateRoundRectRgn(0, 0, px(w) + 1, px(h) + 1, px(42), px(42));
+    let corner = match kind {
+        8 | 9 | 10 | 12 | 13 | 15 | 16 | 17 => 42,
+        tray::PANEL | tray::TIP | tray::BALLOON => 16,
+        _ => 0,
+    };
+    if corner > 0 {
+        let region = CreateRoundRectRgn(0, 0, px(w) + 1, px(h) + 1, px(corner), px(corner));
         SetWindowRgn(handle, region, 1);
     }
     SetWindowLongPtrW(handle, GWLP_USERDATA, kind);
-    ShowWindow(
-        handle,
-        if kind == 5 || kind == 4 || kind == 8 || kind == 10 || kind == 11 || kind == 15 {
-            SW_SHOWNOACTIVATE
-        } else {
-            SW_SHOW
-        },
-    );
+    ShowWindow(handle, if passive { SW_SHOWNOACTIVATE } else { SW_SHOW });
     if animated {
         let window_id = handle as isize;
         std::thread::spawn(move || unsafe {
@@ -4347,7 +4263,7 @@ unsafe fn create(kind: isize, x: i32, y: i32, w: i32, h: i32, top: bool) -> HWND
                         window,
                         HWND_TOPMOST,
                         px(x),
-                        px(y + h - height),
+                        px(if down { y } else { y + h - height }),
                         px(w),
                         px(height),
                         SWP_NOACTIVATE,
@@ -4426,16 +4342,20 @@ unsafe fn show_menu(a: &mut App) {
     a.menu_focus = None;
     a.search.clear();
     reload_catalog();
-    let (w, h) = screen();
-    let start = a.start(w);
-    let handle = create(
-        2,
-        start.min(w - 610),
-        h - a.bar_height() - 656,
-        600,
-        650,
-        true,
-    );
+    let (w, _) = screen();
+    let start = if a.settings.options.mac_bar {
+        a.start(w).min(w - 610)
+    } else {
+        let vertical = a.bar_side().is_vertical();
+        let button = a.bar_layout().place(Part::Start).unwrap_or_default();
+        if vertical {
+            button.y
+        } else {
+            button.x.min(w - 610)
+        }
+    };
+    let (x, y) = a.beside_bar(600, 650, start, 6);
+    let handle = create(2, x, y, 600, 650, true);
     a.menu = handle as isize;
     SetForegroundWindow(handle);
 }
@@ -4470,13 +4390,15 @@ unsafe fn show_calendar(a: &mut App) {
     }
     let (w, h) = screen();
     a.calendar.open();
-    let x = if a.settings.options.mac_bar {
-        (a.start(w) + a.slot_offset() + a.slots().len() as i32 * 44 + 28 - 170)
-            .clamp(0, (w - 340).max(0))
+    let along = if a.settings.options.mac_bar {
+        a.start(w) + a.slot_offset() + a.slots().len() as i32 * 44 + 28 - 170
+    } else if a.bar_side().is_vertical() {
+        h - 380
     } else {
         w - 354
     };
-    let hwnd = create(12, x, (h - a.bar_height() - 374).max(0), 340, 366, true);
+    let (x, y) = a.beside_bar(340, 366, along, 8);
+    let hwnd = create(12, x, y.max(0), 340, 366, true);
     a.calendar.hwnd = hwnd as isize;
     SetForegroundWindow(hwnd);
 }
@@ -4488,14 +4410,13 @@ unsafe fn show_volume(a: &mut App) {
     }
     let (w, h) = screen();
     let height = 248 + (a.sessions.len().min(7) as i32) * 64;
-    let handle = create(
-        3,
-        w - 460,
-        (h - a.bar_height() - height - 10).max(0),
-        430,
-        height,
-        true,
-    );
+    let along = if a.bar_side().is_vertical() {
+        h - height - 30
+    } else {
+        w - 460
+    };
+    let (x, y) = a.beside_bar(430, height, along, 10);
+    let handle = create(3, x, y.max(0), 430, height, true);
     a.popup = handle as isize;
     SetForegroundWindow(handle);
 }
@@ -4663,6 +4584,7 @@ unsafe fn spotlight_demo(windows: bool) {
         network::refresh();
         if windows {
             a.settings.options.mac_bar = false;
+            a.settings.options.bar = Default::default();
             a.tasks.clear();
             a.pins = quick_items();
             a.bar = create(0, 0, h - BAR, w, BAR, true) as isize;
@@ -4774,6 +4696,7 @@ fn main() {
             0,
         );
         watch::start(desk);
+        tray::start();
         SetTimer(bar, 1, 500, None);
         SetTimer(bar, 2, 25, None);
         let mut msg: MSG = zeroed();
@@ -4786,7 +4709,7 @@ fn main() {
                 workarea::restore(&mut a.fullscreen_fit);
             }
         }
-        set_dock_workarea(false);
+        set_workarea(None);
         if !hook.is_null() {
             UnhookWindowsHookEx(hook);
         }
