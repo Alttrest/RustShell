@@ -37,7 +37,7 @@ pub fn restore(fit: &mut Option<Fit>) {
         }
     }
 }
-pub fn update(fit: &mut Option<Fit>, bar: HWND, video: bool) {
+pub fn update(fit: &mut Option<Fit>, bar: HWND, side: bar::Side, video: bool) {
     unsafe {
         let fg = GetForegroundWindow();
         if let Some(f) = fit.as_ref() {
@@ -71,13 +71,18 @@ pub fn update(fit: &mut Option<Fit>, bar: HWND, video: bool) {
         if original.bottom <= bar_rect.top
             || original.left >= bar_rect.right
             || original.right <= bar_rect.left
-            || original.top >= bar_rect.top
+            || original.top >= bar_rect.bottom
         {
             return;
         }
         let mut fitted = original;
-        fitted.bottom = bar_rect.top;
-        if fitted.bottom - fitted.top < px(100) {
+        match side {
+            bar::Side::Bottom => fitted.bottom = bar_rect.top,
+            bar::Side::Top => fitted.top = bar_rect.bottom,
+            bar::Side::Left => fitted.left = bar_rect.right,
+            bar::Side::Right => fitted.right = bar_rect.left,
+        }
+        if fitted.bottom - fitted.top < px(100) || fitted.right - fitted.left < px(100) {
             return;
         }
         let pid = tasks::pid(fg);
