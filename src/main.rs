@@ -23,6 +23,7 @@ use windows_sys::Win32::{
 };
 mod audio;
 mod calendar;
+mod clock;
 mod desktop_menu;
 mod effects;
 mod glass;
@@ -915,29 +916,25 @@ impl App {
                 }
             }
         }
-        c.glyph(r(w - 147, 7, 28, 36), "\u{e70d}", 15, INK);
+        let clock = clock::space();
+        c.glyph(r(w - clock - 61, 7, 28, 36), "\u{e70d}", 15, INK);
         c.glyph(
-            r(w - 178, 7, 28, 36),
+            r(w - clock - 92, 7, 28, 36),
             network::glyph(),
             17,
             if network::online() { bar_ink } else { SUB },
         );
-        c.glyph(r(w - 120, 7, 30, 36), self.sound.glyph(), 18, bar_ink);
-        let now = chrono::Local::now();
-        c.text(
-            r(w - 86, 4, 79, 21),
-            &now.format("%H:%M").to_string(),
-            12,
-            400,
+        c.glyph(
+            r(w - clock - 34, 7, 30, 36),
+            self.sound.glyph(),
+            18,
             bar_ink,
         );
-        c.text(
-            r(w - 86, 24, 79, 19),
-            &now.format("%d.%m.%Y").to_string(),
-            11,
-            400,
-            bar_ink,
-        );
+        if clock::is_shown() {
+            let (x, width) = (w - clock, clock - 7);
+            c.text(r(x, 4, width, 21), &clock::time(), 12, 400, bar_ink);
+            c.text(r(x, 24, width, 19), &clock::date(), 11, 400, bar_ink);
+        }
         if !mac {
             c.fill(r(w - 7, 5, 1, h - 10), 0xb4bac8);
         }
@@ -1470,7 +1467,10 @@ impl App {
             self.media = next;
             self.last = Instant::now();
         }
-        let minute = chrono::Utc::now().timestamp() / 60;
+        // Another time zone also changes it, although the minute is the same.
+        let now = chrono::Local::now();
+        let step = if clock::has_seconds() { 1 } else { 60 };
+        let minute = (now.timestamp() + i64::from(now.offset().local_minus_utc())) / step;
         let clock_changed = self.clock_minute != minute;
         self.clock_minute = minute;
         // The dock does not mark the active window.
@@ -2339,6 +2339,11 @@ unsafe extern "system" fn wnd(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
         // Activated by a click, the bar would never find active the window to minimize, and the
         // desktop would cover the others.
         WM_MOUSEACTIVATE if kind == 0 || kind == 1 => MA_NOACTIVATE as LRESULT,
+        WM_SETTINGCHANGE | WM_TIMECHANGE if kind == 0 => {
+            clock::refresh();
+            InvalidateRect(h, null(), 0);
+            DefWindowProcW(h, m, w, l)
+        }
         m if m == WM_APP + 40 && kind == 0 => {
             if let Some(app) = APP.get() {
                 if let Ok(mut a) = app.lock() {
@@ -2710,7 +2715,8 @@ unsafe extern "system" fn wnd(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                                             && if a.settings.options.mac_bar {
                                                 point.x >= px(end + 5) && point.x < px(end + 52)
                                             } else {
-                                                point.x >= bar.right - px(86) && point.x < bar.right
+                                                point.x >= bar.right - px(clock::space())
+                                                    && point.x < bar.right
                                             };
                                         if clock {
                                             continue;
@@ -3389,6 +3395,7 @@ unsafe extern "system" fn wnd(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                                 x
                             };
                             let end = start + offset + a.slots().len() as i32 * 44;
+                            let clock = clock::space();
                             if a.settings.options.mac_bar && x >= end + 5 && x < end + 52 {
                                 show_calendar(&mut a)
                             } else if a.settings.options.mac_bar && (x < start || x >= end) {
@@ -3405,7 +3412,7 @@ unsafe extern "system" fn wnd(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                                 }
                             } else if x >= sw - 8 {
                                 tasks::toggle_desktop(&mut a.saved)
-                            } else if x >= sw - 86 {
+                            } else if x >= sw - clock {
                                 show_calendar(&mut a)
                             } else if x >= start && x < start + 44 {
                                 show_menu(&mut a)
@@ -3445,9 +3452,9 @@ unsafe extern "system" fn wnd(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                                         launch_item(slot.item.clone())
                                     }
                                 }
-                            } else if x >= sw - 120 && x < sw - 90 {
+                            } else if x >= sw - clock - 34 && x < sw - clock - 4 {
                                 show_volume(&mut a)
-                            } else if x >= sw - 180 && x < sw - 120 {
+                            } else if x >= sw - clock - 94 && x < sw - clock - 34 {
                                 show_network(h)
                             }
                         }
@@ -4774,6 +4781,7 @@ fn main() {
             0,
         );
         watch::start(desk);
+        clock::refresh();
         SetTimer(bar, 1, 500, None);
         SetTimer(bar, 2, 25, None);
         let mut msg: MSG = zeroed();
