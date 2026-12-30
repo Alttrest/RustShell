@@ -37,6 +37,7 @@ This live demo shows the internet status icon in the Windows taskbar. Select it 
 | Spotlight | Centered translucent panel for app and file search |
 | Alt+Tab | Window cards, previews, and close controls |
 | Start | Pinned apps, search, and Now playing media controls |
+| Desktop icons | Cut, copy, paste, rename, compress to ZIP, shortcuts, and properties |
 | Sound | Output volume, mute, and per-app volume |
 | Network | Internet status in the Windows taskbar, with shortcuts to Windows network and Wi-Fi settings |
 | Task Manager | Processes, resource usage, and performance graphs |
