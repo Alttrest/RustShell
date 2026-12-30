@@ -27,6 +27,7 @@ mod desktop_menu;
 mod effects;
 mod glass;
 mod graphics;
+mod hover;
 mod icons;
 mod manager_view;
 mod media;
@@ -200,6 +201,8 @@ struct App {
     clock_minute: i64,
     /// The active window when the bar was last painted.
     marked: isize,
+    /// The part under the pointer, with its window.
+    hot: Option<(isize, R)>,
     desktop_drag_frame: bool,
 }
 impl App {
@@ -303,6 +306,7 @@ impl App {
             last: Instant::now(),
             clock_minute: 0,
             marked: 0,
+            hot: None,
             desktop_drag_frame: false,
         }
     }
@@ -755,11 +759,9 @@ impl App {
                     );
                     for (i, it) in list.iter().take(6).enumerate() {
                         let y = 76 + i as i32 * 51;
-                        c.round(
-                            r(16, y, w - 32, 47),
-                            12,
-                            if i == 0 { 0xd5e5fc } else { WHITE },
-                        );
+                        let part = hover::found_part(i, w);
+                        let normal = if i == 0 { 0xd5e5fc } else { WHITE };
+                        c.round(part, 12, self.shade(self.search_window, part, normal));
                         self.cache
                             .draw(&mut c, r(25, y + 4, 39, 39), 32, &it.icon, &it.name);
                         c.text(r(76, y, w - 96, 47), &it.name, 15, 500, INK);
@@ -767,6 +769,10 @@ impl App {
                 } else {
                     for (i, it) in self.search_suggestions().iter().enumerate() {
                         let x = (w - 6 * 76) / 2 + i as i32 * 76;
+                        let part = hover::suggestion_part(i, w);
+                        if self.is_hot(self.search_window, part) {
+                            c.round(part, 12, WHITE);
+                        }
                         self.cache
                             .draw(&mut c, r(x, 92, 68, 55), 40, &it.icon, &it.name);
                         c.center(r(x, 148, 68, 24), &it.name, 11, 400, INK);
@@ -873,12 +879,23 @@ impl App {
         c.text(r(47, 5, 94, 20), &temperature, 12, 600, bar_ink);
         c.text(r(47, 24, 94, 17), &description, 11, 400, bar_sub);
         let start = self.start(w);
+        for part in [
+            hover::start_part(start),
+            hover::network_part(w),
+            hover::volume_part(w),
+            hover::clock_part(w),
+        ] {
+            if self.is_hot(self.bar, part) {
+                c.round(part, 10, hover::BAR);
+            }
+        }
         c.window_logo(r(start, 5, 40, 40));
         if mac {
             c.glyph(r(start + 45, 5, 37, 38), "", 20, WHITE);
             c.fill(r(start + 84, 12, 1, 24), 0x858895);
         } else {
-            c.round(r(start + 44, 8, 178, 32), 17, WHITE);
+            let part = hover::search_part(start);
+            c.round(part, 17, self.shade(self.bar, part, WHITE));
             c.glyph(r(start + 52, 11, 22, 27), "", 18, SUB);
             c.text(r(start + 77, 11, 130, 26), "Ara", 13, 400, INK);
         }
@@ -887,8 +904,11 @@ impl App {
         for (i, slot) in slots.iter().enumerate() {
             let b = r(start + self.slot_offset() + i as i32 * 44, 4, 42, 42);
             let active = slot.hwnd == Some(self.marked);
-            if active {
-                c.round(b, 18, 0xd6dbe8)
+            match (active, self.is_hot(self.bar, b)) {
+                (true, true) => c.round(b, 18, hover::ACTIVE),
+                (true, false) => c.round(b, 18, 0xd6dbe8),
+                (false, true) => c.round(b, 18, hover::BAR),
+                (false, false) => (),
             }
             self.cache.draw(c, b, 26, &slot.item.icon, &slot.item.name);
             if slot.hwnd.is_some() {
@@ -968,6 +988,8 @@ impl App {
             .hash(&mut hash);
         self.selection.hash(&mut hash);
         self.selected.hash(&mut hash);
+        let hot = spots.iter().position(|b| self.is_hot(self.desk, *b));
+        hot.hash(&mut hash);
         for (it, b) in self.desktop.iter().zip(&spots) {
             (&it.name, &it.icon, b.x, b.y, b.w, b.h).hash(&mut hash);
         }
@@ -986,6 +1008,9 @@ impl App {
                         }
                         if self.selected.contains(&i) || self.selection == Some(i) {
                             base.round(*b, 6, 0x4077bd);
+                        }
+                        if hot == Some(i) {
+                            base.blend_round(*b, 6, WHITE, 16);
                         }
                         self.cache.draw(
                             &mut base,
@@ -1085,7 +1110,8 @@ impl App {
     fn paint_menu(&mut self, c: &mut Surface, w: i32, h: i32) {
         c.fill(r(0, 0, w, h), 0xeef1f8);
         c.text(r(28, 18, w - 80, 30), "Başlat", 23, 600, INK);
-        c.round(r(w - 52, 16, 34, 34), 17, WHITE);
+        let gear = r(w - 52, 16, 34, 34);
+        c.round(gear, 17, self.shade(self.menu, gear, WHITE));
         c.glyph(r(w - 52, 16, 34, 34), "", 17, INK);
         c.round(r(22, 58, w - 44, 40), 20, WHITE);
         c.glyph(r(32, 62, 28, 32), "\u{e721}", 18, SUB);
@@ -1102,7 +1128,8 @@ impl App {
             for (i, it) in pinned.iter().enumerate() {
                 let x = 22 + (i % 5) as i32 * 114;
                 let y = 150 + (i / 5) as i32 * 100;
-                c.round(r(x, y, 106, 90), 24, WHITE);
+                let part = hover::pin_part(i);
+                c.round(part, 24, self.shade(self.menu, part, WHITE));
                 self.cache
                     .draw(c, r(x + 27, y + 7, 46, 45), 38, &it.icon, &it.name);
                 c.center(r(x + 6, y + 55, 94, 22), &it.name, 11, 400, INK);
@@ -1159,15 +1186,16 @@ impl App {
                 platform::results(&self.search, &self.catalog, &self.desktop, &quick_items());
             c.text(r(28, 112, 300, 28), "Sonuçlar", 15, 600, INK);
             for (i, it) in results.iter().take(9).enumerate() {
-                let b = r(22, 144 + i as i32 * 48, w - 44, 44);
-                c.round(b, 20, WHITE);
+                let b = hover::result_part(i, w);
+                c.round(b, 20, self.shade(self.menu, b, WHITE));
                 self.cache
                     .draw(c, r(30, b.y + 4, 38, 36), 30, &it.icon, &it.name);
                 c.text(r(78, b.y + 4, w - 100, 36), &it.name, 14, 400, INK);
             }
         }
         c.fill(r(22, 580, w - 44, 1), 0xd1d7e3);
-        c.round(r(w - 96, 594, 76, 36), 10, WHITE);
+        let power = r(w - 96, 594, 76, 36);
+        c.round(power, 10, self.shade(self.menu, power, WHITE));
         c.glyph(r(w - 90, 598, 28, 28), "\u{e7e8}", 16, INK);
         c.text(r(w - 66, 600, 46, 24), "Güç", 12, 500, INK);
         if let Some(i) = self.menu_focus {
@@ -2624,6 +2652,7 @@ unsafe extern "system" fn wnd(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                                 *last = Instant::now();
                             }
                         }
+                        hover::track(&mut a);
                         if !a.bar_hidden {
                             hover_preview(&mut a);
                         }
